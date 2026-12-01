@@ -2,9 +2,14 @@
 
 ## Unreleased
 
+---
+
+## 2.5.6 — 2026-12-01
+
 ### Changed
 
 - `reasoning_effort` defaults to `low` on chat completions. `gpt-5.5`, `gpt-5.6` (including route suffixes and a provider prefix), `gpt-6-sol`, and `gpt-6-luna` still send `none` on every turn. (ZCP-140)
+- The available Zeus 1.0.0 client package is `kotenai-zeus-client` tag `v2.5.6`. `v2.5.5` is the previous tag. Auth on `v2.5.6` is `basic`, `bearer`, and `session`. PAT and M2M stay disabled (ZCP-124).
 
 ---
 
