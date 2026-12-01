@@ -500,6 +500,84 @@ async def test_complete_gpt56_sol_tools_send_reasoning_effort_none() -> None:
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_complete_sends_configured_reasoning_effort_for_non_listed_model() -> None:
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "grok-test",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+            },
+        )
+    )
+    cfg = LlmProviderConfig(
+        provider="xai",
+        base_url=BASE,
+        model="grok-test",
+        api_key_env="XAI_API_KEY",
+        timeout_s=5.0,
+        reasoning_effort="low",
+    )
+    client = OpenAICompatibleLlmClient(
+        config=cfg,
+        secrets=EnvSecretStore(environ={"XAI_API_KEY": KEY}),
+        retry=RetryPolicy(max_attempts=0, base_delay_ms=1, jitter=False),
+        budget=RetryBudget(max_attempts=0),
+    )
+    try:
+        await client.complete(LlmRequest(messages=({"role": "user", "content": "ipa"},)))
+    finally:
+        await client.aclose()
+
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["model"] == "grok-test"
+    assert sent["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_complete_gpt56_sol_tool_turn_forces_none_over_configured_effort() -> None:
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "gpt-5.6-sol",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+            },
+        )
+    )
+    cfg = LlmProviderConfig(
+        provider="openai",
+        base_url=BASE,
+        model="gpt-5.6-sol",
+        api_key_env="XAI_API_KEY",
+        timeout_s=5.0,
+        reasoning_effort="high",
+    )
+    client = OpenAICompatibleLlmClient(
+        config=cfg,
+        secrets=EnvSecretStore(environ={"XAI_API_KEY": KEY}),
+        retry=RetryPolicy(max_attempts=0, base_delay_ms=1, jitter=False),
+        budget=RetryBudget(max_attempts=0),
+    )
+    try:
+        await client.complete(
+            LlmRequest(
+                messages=({"role": "user", "content": "find ipa"},),
+                tools=({"type": "function", "function": {"name": "find"}},),
+                temperature=0.0,
+            )
+        )
+    finally:
+        await client.aclose()
+
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["model"] == "gpt-5.6-sol"
+    assert sent["reasoning_effort"] == "none"
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_complete_omits_sampling_for_claude_opus_5_5() -> None:
     anthropic = "https://api.anthropic.com/v1"
     route = respx.post(f"{anthropic}/chat/completions").mock(

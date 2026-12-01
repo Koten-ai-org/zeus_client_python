@@ -194,6 +194,37 @@ def test_claude_47_tool_turn_omits_temperature_and_not_reasoning_effort() -> Non
     assert "temperature" not in payload
 
 
+def test_grok_payload_includes_reasoning_effort_when_set() -> None:
+    payload = build_chat_payload(
+        model="grok-4.5-latest",
+        messages=[{"role": "user", "content": "ipa"}],
+        temperature=0.0,
+        reasoning_effort="low",
+    )
+    assert payload["reasoning_effort"] == "low"
+
+
+def test_omitted_reasoning_effort_argument_is_absent() -> None:
+    payload = build_chat_payload(
+        model="grok-4.5-latest",
+        messages=[{"role": "user", "content": "ipa"}],
+        temperature=0.0,
+    )
+    assert "reasoning_effort" not in payload
+
+
+def test_gpt56_sol_tool_turn_forces_none_over_argument_and_body_extra() -> None:
+    payload = build_chat_payload(
+        model="gpt-5.6-sol",
+        messages=[{"role": "user", "content": "find"}],
+        tools=_TOOLS,
+        temperature=0.0,
+        body_extra={"reasoning_effort": "medium"},
+        reasoning_effort="high",
+    )
+    assert payload["reasoning_effort"] == "none"
+
+
 def test_blank_model_keeps_temperature_and_skips_reasoning_effort() -> None:
     payload = build_chat_payload(
         model="  ",

@@ -163,6 +163,7 @@ class ZeusRuntime:
             context_soft_limit=base.context_soft_limit,
             timeout_s=base.timeout_s,
             roles=base.roles,
+            reasoning_effort=base.reasoning_effort,
         )
         client = OpenAICompatibleLlmClient(
             config=cfg,

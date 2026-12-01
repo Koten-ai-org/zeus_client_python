@@ -52,6 +52,14 @@ def _as_bool(value: str | bool | None, default: bool) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _optional_text(value: Any) -> str | None:
+    """Blank or non-string stays unset. A non-blank string is stripped."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
 def _as_str_bool_map(raw: Any) -> dict[str, bool]:
     if not isinstance(raw, Mapping):
         return {}
@@ -338,6 +346,7 @@ def config_from_mapping(data: Mapping[str, Any], *, profile: str | None = None) 
             context_soft_limit=float(llm.get("context_soft_limit", 0.8)),
             timeout_s=float(llm.get("timeout_s", 120.0)),
             roles=roles,
+            reasoning_effort=_optional_text(llm.get("reasoning_effort")),
         ),
         settings=_parse_client_settings(settings),
         retry=RetryPolicy(
@@ -478,6 +487,9 @@ def _apply_env(cfg: RuntimeConfig, env: Mapping[str, str]) -> RuntimeConfig:
         ),
         timeout_s=float(env.get("ZEUS_CLIENT_LLM_TIMEOUT_S", llm.timeout_s)),
         roles=llm.roles,
+        reasoning_effort=(
+            _optional_text(env.get("ZEUS_CLIENT_LLM_REASONING_EFFORT")) or llm.reasoning_effort
+        ),
     )
 
     if "ZEUS_CLIENT_AI_PROCESS_RESULT" in env or any(

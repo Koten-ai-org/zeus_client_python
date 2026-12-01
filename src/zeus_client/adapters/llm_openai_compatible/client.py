@@ -211,6 +211,7 @@ def build_chat_payload(
     temperature: float | None = 0.0,
     max_tokens: int | None = None,
     body_extra: Mapping[str, Any] | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "model": model,
@@ -229,6 +230,12 @@ def build_chat_payload(
     # providers 400 with "tool_choice was set but no tools were specified").
     if body_extra:
         payload.update(dict(body_extra))
+    # Non-blank configured effort replaces body_extra. Blank stays omitted.
+    # The tool-turn assignment below still forces none for ZCP-131 model ids,
+    # so both the configured value and body_extra lose on those turns.
+    effort = reasoning_effort.strip() if isinstance(reasoning_effort, str) else ""
+    if effort:
+        payload["reasoning_effort"] = effort
     # One pass after body_extra, so a caller cannot put a rejected field back.
     # Token cap, then tool-call effort, then temperature from that final effort.
     if _is_gpt56(model):
@@ -493,6 +500,7 @@ class OpenAICompatibleLlmClient:
             temperature=temp,
             max_tokens=req.max_tokens,
             body_extra=body_extra or None,
+            reasoning_effort=self.config.reasoning_effort,
         )
         headers = {
             "Authorization": f"Bearer {api_key}",
