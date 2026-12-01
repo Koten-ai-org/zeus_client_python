@@ -10,12 +10,12 @@ from typing import Any
 
 from zeus_client.config.models import (
     AUTH_MODES,
+    DEFAULT_REASONING_EFFORT,
     ClientIdentity,
     ClientSettings,
     DataTarget,
     DebugPolicy,
     JobsConfig,
-    DEFAULT_REASONING_EFFORT,
     LlmProviderConfig,
     LlmRoleConfig,
     LoggingPolicy,
