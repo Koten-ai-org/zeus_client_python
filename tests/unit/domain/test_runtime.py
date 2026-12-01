@@ -99,6 +99,7 @@ def test_llm_for_slice_builds_temp_client_when_key_differs() -> None:
             model="fast-worker",
             api_key_env="LLM_DEFAULT_KEY",
             roles={"worker": LlmRoleConfig(model="fast-worker", api_key_env="LLM_WORKER_KEY")},
+            reasoning_effort="low",
         )
     )
     rt = ZeusRuntime(cfg, llm=process)
@@ -107,3 +108,4 @@ def test_llm_for_slice_builds_temp_client_when_key_differs() -> None:
     assert got is not process
     assert isinstance(got, OpenAICompatibleLlmClient)
     assert got.config.api_key_env == "LLM_WORKER_KEY"
+    assert got.config.reasoning_effort == "low"

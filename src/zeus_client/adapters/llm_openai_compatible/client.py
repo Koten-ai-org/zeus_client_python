@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 
 from zeus_client.adapters.llm_openai_compatible.tool_schema import repair_openai_tool_schemas
-from zeus_client.config.models import LlmProviderConfig, RetryPolicy
+from zeus_client.config.models import DEFAULT_REASONING_EFFORT, LlmProviderConfig, RetryPolicy
 from zeus_client.domain.errors import ErrorCode, LlmError, public_message_for
 from zeus_client.domain.journal.events import EVENT_LLM_ROUND, JournalEvent
 from zeus_client.domain.journal.journal import InMemoryJournal
@@ -133,12 +133,14 @@ _DEFAULT_REASONING_ACCEPTS_NONE = re.compile(
 )
 
 
-def _chat_tools_need_reasoning_none(model: str | None) -> bool:
-    """Chat Completions accepts function tools on these ids only at effort none.
+def _forces_reasoning_none(model: str | None) -> bool:
+    """These ids always send reasoning_effort none on Chat Completions.
 
-    They default to ``medium``. The gpt-5.6 family is included by id, not by
-    calling ``omits_temperature``. ``gpt-5``, the gpt-4 ids, ``gpt-5.1``,
-    ``gpt-5.2``, ``gpt-5.4``, ``gpt-6-astra``, and ``gpt-6.1`` stay out.
+    Chat Completions accepts their function tools only at effort none, and
+    the client default effort is low. The gpt-5.6 family is included by id,
+    not by calling ``omits_temperature``. ``gpt-5``, the gpt-4 ids,
+    ``gpt-5.1``, ``gpt-5.2``, ``gpt-5.4``, ``gpt-6-astra``, and ``gpt-6.1``
+    stay out.
     """
     if _is_gpt56(model):
         return True
@@ -236,13 +238,11 @@ def build_chat_payload(
             payload.pop("max_tokens", None)
         elif "max_tokens" in payload:
             payload["max_completion_tokens"] = payload.pop("max_tokens")
-    tools_need_none = _chat_tools_need_reasoning_none(model)
-    if payload.get("tools") and tools_need_none:
+    if _forces_reasoning_none(model):
         payload["reasoning_effort"] = "none"
-    # gpt-5.6 rejects a non-default temperature even at effort none.
-    # gpt-5.5 and gpt-6-sol / gpt-6-luna reject it only while effort is not none.
-    # Claude 4.7+ rejects temperature, top_p, and top_k on every turn.
-    if omits_temperature(model) or (tools_need_none and payload.get("reasoning_effort") != "none"):
+    # gpt-5.6 rejects a non-default temperature. Claude 4.7+ rejects
+    # temperature, top_p, and top_k on every turn.
+    if omits_temperature(model):
         payload.pop("temperature", None)
     if omits_sampling_params(model):
         for key in _SAMPLING_KEYS:
@@ -485,6 +485,8 @@ class OpenAICompatibleLlmClient:
 
         conv_id = getattr(req, "conv_id", None)
         extra_headers, body_extra = cache_hints(self.config.provider, base, conv_id)
+        effort = (self.config.reasoning_effort or "").strip() or DEFAULT_REASONING_EFFORT
+        body_extra = {**body_extra, "reasoning_effort": effort}
         temp = req.temperature if req.temperature is not None else 0.0
         payload = build_chat_payload(
             model=model,

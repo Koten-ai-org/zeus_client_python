@@ -30,9 +30,10 @@ _ID_OR_OBJECT: dict[str, Any] = {
 _CHAT_REQUESTS = (
     Path(__file__).resolve().parents[4] / "demo_travel_sample" / "data" / "chat_requests"
 )
+# base-6.1 left demo_travel_sample in ZD-33. The shipped pin is base-9.1.
 _SHIPPED = [
     _CHAT_REQUESTS / "travel-sample__default" / "chat_request_analytics_v2.json",
-    _CHAT_REQUESTS / "chat_request_analytics_base-6.1.json",
+    _CHAT_REQUESTS / "chat_request_analytics_base-9.1.json",
 ]
 
 

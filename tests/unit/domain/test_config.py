@@ -239,6 +239,59 @@ def test_config_example_json_loads_roles_and_jobs() -> None:
     assert "api_key_env" in pub
 
 
+def test_llm_reasoning_effort_file_env_and_public_dict(tmp_path: Path) -> None:
+    p = tmp_path / "cfg.json"
+    p.write_text(
+        json.dumps(
+            {
+                "zeus": {"url": "http://example:8080", "auth_mode": "none"},
+                "llm": {"reasoning_effort": "low"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    from_file = load_runtime_config(p, profile="development", env={})
+    assert from_file.llm.reasoning_effort == "low"
+    assert "reasoning_effort='low'" in repr(from_file.llm)
+    assert from_file.to_public_dict()["llm"]["reasoning_effort"] == "low"
+
+    from_env = load_runtime_config(
+        p,
+        profile="development",
+        env={"ZEUS_CLIENT_LLM_REASONING_EFFORT": "high"},
+    )
+    assert from_env.llm.reasoning_effort == "high"
+    assert from_env.to_public_dict()["llm"]["reasoning_effort"] == "high"
+
+    blank_env = load_runtime_config(
+        p,
+        profile="development",
+        env={"ZEUS_CLIENT_LLM_REASONING_EFFORT": "  "},
+    )
+    assert blank_env.llm.reasoning_effort == "low"
+
+    absent = tmp_path / "absent.json"
+    absent.write_text(
+        json.dumps({"zeus": {"url": "http://example:8080", "auth_mode": "none"}}),
+        encoding="utf-8",
+    )
+    neither = load_runtime_config(absent, profile="development", env={})
+    assert neither.llm.reasoning_effort == "low"
+    assert neither.to_public_dict()["llm"]["reasoning_effort"] == "low"
+
+    blank = tmp_path / "blank.json"
+    blank.write_text(
+        json.dumps(
+            {
+                "zeus": {"url": "http://example:8080", "auth_mode": "none"},
+                "llm": {"reasoning_effort": "  "},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert load_runtime_config(blank, profile="development", env={}).llm.reasoning_effort == "low"
+
+
 def test_env_secret_store() -> None:
     store = EnvSecretStore(environ={"XAI_API_KEY": "secret-value", "EMPTY": ""})
     assert store.get("XAI_API_KEY") == "secret-value"

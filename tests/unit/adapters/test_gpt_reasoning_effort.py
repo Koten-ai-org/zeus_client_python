@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from zeus_client.adapters.llm_openai_compatible import build_chat_payload
+from zeus_client.adapters.llm_openai_compatible import build_chat_payload, omits_temperature
 
 _TOOLS = ({"type": "function", "function": {"name": "find"}},)
 
@@ -84,15 +84,18 @@ def test_tool_turns_send_reasoning_effort_none(model: str) -> None:
 
 
 @pytest.mark.parametrize("model", _NEEDS_NONE)
-def test_turns_without_tools_do_not_send_reasoning_effort(model: str) -> None:
+def test_turns_without_tools_still_send_reasoning_effort_none(model: str) -> None:
     payload = build_chat_payload(
         model=model,
         messages=[{"role": "user", "content": "ipa"}],
         temperature=0.0,
     )
-    assert "reasoning_effort" not in payload
+    assert payload["reasoning_effort"] == "none"
     assert "tools" not in payload
-    assert "temperature" not in payload
+    if omits_temperature(model):
+        assert "temperature" not in payload
+    else:
+        assert payload["temperature"] == 0.0
 
 
 @pytest.mark.parametrize("model", _LEAVES_ALONE)
@@ -136,16 +139,16 @@ def test_gpt55_tool_turn_keeps_temperature_because_effort_is_none() -> None:
     assert "max_completion_tokens" not in payload
 
 
-def test_gpt55_without_tools_omits_temperature_while_reasoning_stays_on() -> None:
+def test_gpt55_without_tools_sends_none_and_keeps_temperature() -> None:
     payload = build_chat_payload(
         model="openai/gpt-5.5",
         messages=[],
         temperature=0.0,
         max_tokens=12,
-        body_extra={"temperature": 0.2},
+        body_extra={"temperature": 0.2, "reasoning_effort": "low"},
     )
-    assert "reasoning_effort" not in payload
-    assert "temperature" not in payload
+    assert payload["reasoning_effort"] == "none"
+    assert payload["temperature"] == 0.2
     assert payload["max_tokens"] == 12
 
 
@@ -192,6 +195,25 @@ def test_claude_47_tool_turn_omits_temperature_and_not_reasoning_effort() -> Non
     )
     assert "reasoning_effort" not in payload
     assert "temperature" not in payload
+
+
+def test_grok_payload_keeps_reasoning_effort_from_body_extra() -> None:
+    payload = build_chat_payload(
+        model="grok-4.5-latest",
+        messages=[{"role": "user", "content": "ipa"}],
+        temperature=0.0,
+        body_extra={"reasoning_effort": "low"},
+    )
+    assert payload["reasoning_effort"] == "low"
+
+
+def test_omitted_reasoning_effort_argument_is_absent() -> None:
+    payload = build_chat_payload(
+        model="grok-4.5-latest",
+        messages=[{"role": "user", "content": "ipa"}],
+        temperature=0.0,
+    )
+    assert "reasoning_effort" not in payload
 
 
 def test_blank_model_keeps_temperature_and_skips_reasoning_effort() -> None:

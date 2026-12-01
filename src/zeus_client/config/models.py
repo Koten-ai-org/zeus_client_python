@@ -142,6 +142,9 @@ class JobsConfig:
     models: Mapping[str, Any] = field(default_factory=dict)
 
 
+DEFAULT_REASONING_EFFORT = "low"
+
+
 @dataclass(frozen=True, slots=True)
 class LlmProviderConfig:
     provider: str = "xai"
@@ -152,6 +155,9 @@ class LlmProviderConfig:
     context_soft_limit: float = 0.8
     timeout_s: float = 120.0
     roles: Mapping[str, LlmRoleConfig] = field(default_factory=dict)
+    # Sent on POST /v1/chat/completions. A blank value is sent as "low".
+    # gpt-5.5, gpt-5.6, gpt-6-sol, and gpt-6-luna still send "none".
+    reasoning_effort: str = DEFAULT_REASONING_EFFORT
 
     def __repr__(self) -> str:
         return (
@@ -159,7 +165,7 @@ class LlmProviderConfig:
             f"model={self.model!r}, api_key_env={self.api_key_env!r}, "
             f"context_window_tokens={self.context_window_tokens!r}, "
             f"context_soft_limit={self.context_soft_limit!r}, timeout_s={self.timeout_s!r}, "
-            f"roles={dict(self.roles)!r})"
+            f"roles={dict(self.roles)!r}, reasoning_effort={self.reasoning_effort!r})"
         )
 
 
@@ -438,6 +444,7 @@ class RuntimeConfig:
                 "context_window_tokens": self.llm.context_window_tokens,
                 "context_soft_limit": self.llm.context_soft_limit,
                 "timeout_s": self.llm.timeout_s,
+                "reasoning_effort": self.llm.reasoning_effort,
                 "roles": {name: role.to_public_dict() for name, role in self.llm.roles.items()},
             },
             "settings": {

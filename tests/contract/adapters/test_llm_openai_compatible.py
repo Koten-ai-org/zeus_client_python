@@ -32,6 +32,7 @@ def _client(**kw):
         model="grok-test",
         api_key_env="XAI_API_KEY",
         timeout_s=5.0,
+        reasoning_effort=kw.pop("reasoning_effort", "low"),
     )
     secrets = EnvSecretStore(environ={"XAI_API_KEY": KEY})
     return OpenAICompatibleLlmClient(
@@ -120,6 +121,7 @@ async def test_complete_happy_path_and_no_key_in_journal() -> None:
     assert req.headers.get("x-grok-conv-id") == "chat-abc"
     sent = json.loads(req.content)
     assert sent["temperature"] == 0.0
+    assert sent["reasoning_effort"] == "low"
     assert resp.content == "hello"
     assert len(resp.tool_calls) == 1
     assert resp.tool_calls[0]["function"]["name"] == "find"
@@ -462,7 +464,7 @@ async def test_complete_gpt56_omits_temperature_and_renames_max_tokens() -> None
     assert "temperature" not in sent
     assert sent["max_completion_tokens"] == 32
     assert "max_tokens" not in sent
-    assert "reasoning_effort" not in sent
+    assert sent["reasoning_effort"] == "none"
 
 
 @pytest.mark.asyncio
@@ -496,6 +498,106 @@ async def test_complete_gpt56_sol_tools_send_reasoning_effort_none() -> None:
     assert "temperature" not in sent
     assert sent["tool_choice"] == "auto"
     assert sent["tools"][0]["function"]["name"] == "find"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_complete_sends_configured_reasoning_effort_for_non_listed_model() -> None:
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "grok-test",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+            },
+        )
+    )
+    cfg = LlmProviderConfig(
+        provider="xai",
+        base_url=BASE,
+        model="grok-test",
+        api_key_env="XAI_API_KEY",
+        timeout_s=5.0,
+        reasoning_effort="low",
+    )
+    client = OpenAICompatibleLlmClient(
+        config=cfg,
+        secrets=EnvSecretStore(environ={"XAI_API_KEY": KEY}),
+        retry=RetryPolicy(max_attempts=0, base_delay_ms=1, jitter=False),
+        budget=RetryBudget(max_attempts=0),
+    )
+    try:
+        await client.complete(LlmRequest(messages=({"role": "user", "content": "ipa"},)))
+    finally:
+        await client.aclose()
+
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["model"] == "grok-test"
+    assert sent["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_complete_blank_reasoning_effort_sends_low() -> None:
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "grok-test",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+            },
+        )
+    )
+    client = _client(reasoning_effort="  ")
+    try:
+        await client.complete(LlmRequest(messages=({"role": "user", "content": "ipa"},)))
+    finally:
+        await client.aclose()
+
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["reasoning_effort"] == "low"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_complete_gpt56_sol_tool_turn_forces_none_over_configured_effort() -> None:
+    route = respx.post(f"{BASE}/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "gpt-5.6-sol",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+            },
+        )
+    )
+    cfg = LlmProviderConfig(
+        provider="openai",
+        base_url=BASE,
+        model="gpt-5.6-sol",
+        api_key_env="XAI_API_KEY",
+        timeout_s=5.0,
+        reasoning_effort="high",
+    )
+    client = OpenAICompatibleLlmClient(
+        config=cfg,
+        secrets=EnvSecretStore(environ={"XAI_API_KEY": KEY}),
+        retry=RetryPolicy(max_attempts=0, base_delay_ms=1, jitter=False),
+        budget=RetryBudget(max_attempts=0),
+    )
+    try:
+        await client.complete(
+            LlmRequest(
+                messages=({"role": "user", "content": "find ipa"},),
+                tools=({"type": "function", "function": {"name": "find"}},),
+                temperature=0.0,
+            )
+        )
+    finally:
+        await client.aclose()
+
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["model"] == "gpt-5.6-sol"
+    assert sent["reasoning_effort"] == "none"
 
 
 @pytest.mark.asyncio
