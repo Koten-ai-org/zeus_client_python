@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- `reasoning_effort` defaults to `low` on chat completions. `gpt-5.5`, `gpt-5.6` (including route suffixes and a provider prefix), `gpt-6-sol`, and `gpt-6-luna` still send `none` on every turn. (ZCP-140)
+
 ---
 
 ## 2.5.5 — 2026-11-24

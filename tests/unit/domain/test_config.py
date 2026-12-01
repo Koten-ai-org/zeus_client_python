@@ -276,8 +276,8 @@ def test_llm_reasoning_effort_file_env_and_public_dict(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     neither = load_runtime_config(absent, profile="development", env={})
-    assert neither.llm.reasoning_effort is None
-    assert neither.to_public_dict()["llm"]["reasoning_effort"] is None
+    assert neither.llm.reasoning_effort == "low"
+    assert neither.to_public_dict()["llm"]["reasoning_effort"] == "low"
 
     blank = tmp_path / "blank.json"
     blank.write_text(
@@ -289,7 +289,7 @@ def test_llm_reasoning_effort_file_env_and_public_dict(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    assert load_runtime_config(blank, profile="development", env={}).llm.reasoning_effort is None
+    assert load_runtime_config(blank, profile="development", env={}).llm.reasoning_effort == "low"
 
 
 def test_env_secret_store() -> None:

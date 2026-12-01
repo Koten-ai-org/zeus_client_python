@@ -142,6 +142,9 @@ class JobsConfig:
     models: Mapping[str, Any] = field(default_factory=dict)
 
 
+DEFAULT_REASONING_EFFORT = "low"
+
+
 @dataclass(frozen=True, slots=True)
 class LlmProviderConfig:
     provider: str = "xai"
@@ -152,9 +155,9 @@ class LlmProviderConfig:
     context_soft_limit: float = 0.8
     timeout_s: float = 120.0
     roles: Mapping[str, LlmRoleConfig] = field(default_factory=dict)
-    # Omitted from POST /v1/chat/completions when unset. Tool turns for the
-    # ZCP-131 model ids still send "none" and ignore this value.
-    reasoning_effort: str | None = None
+    # Sent on POST /v1/chat/completions. A blank value is sent as "low".
+    # gpt-5.5, gpt-5.6, gpt-6-sol, and gpt-6-luna still send "none".
+    reasoning_effort: str = DEFAULT_REASONING_EFFORT
 
     def __repr__(self) -> str:
         return (

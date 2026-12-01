@@ -15,6 +15,7 @@ from zeus_client.config.models import (
     DataTarget,
     DebugPolicy,
     JobsConfig,
+    DEFAULT_REASONING_EFFORT,
     LlmProviderConfig,
     LlmRoleConfig,
     LoggingPolicy,
@@ -346,7 +347,9 @@ def config_from_mapping(data: Mapping[str, Any], *, profile: str | None = None) 
             context_soft_limit=float(llm.get("context_soft_limit", 0.8)),
             timeout_s=float(llm.get("timeout_s", 120.0)),
             roles=roles,
-            reasoning_effort=_optional_text(llm.get("reasoning_effort")),
+            reasoning_effort=(
+                _optional_text(llm.get("reasoning_effort")) or DEFAULT_REASONING_EFFORT
+            ),
         ),
         settings=_parse_client_settings(settings),
         retry=RetryPolicy(

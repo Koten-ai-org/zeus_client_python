@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from zeus_client.adapters.secrets_env.store import EnvSecretStore
 from zeus_client.config.loader import load_runtime_config
-from zeus_client.config.models import LlmProviderConfig, RuntimeConfig
+from zeus_client.config.models import RuntimeConfig
 from zeus_client.domain.journal import InMemoryJournal
 from zeus_client.observability.logging import configure_family_logger
 from zeus_client.observability.metrics import InMemoryMetrics, MetricsPort
@@ -154,16 +154,12 @@ class ZeusRuntime:
             return self.services.llm
         from zeus_client.adapters.llm_openai_compatible.client import OpenAICompatibleLlmClient
 
-        cfg = LlmProviderConfig(
+        cfg = replace(
+            base,
             provider=slice.provider or base.provider,
             base_url=slice.base_url or base.base_url,
             model=slice.model or base.model,
             api_key_env=slice.api_key_env or base.api_key_env,
-            context_window_tokens=base.context_window_tokens,
-            context_soft_limit=base.context_soft_limit,
-            timeout_s=base.timeout_s,
-            roles=base.roles,
-            reasoning_effort=base.reasoning_effort,
         )
         client = OpenAICompatibleLlmClient(
             config=cfg,
