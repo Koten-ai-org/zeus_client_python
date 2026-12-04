@@ -60,7 +60,7 @@ _CHAT_REQUEST_KEYS = (
     "app_output",
     "summary",
 )
-_ALLOWED_TOP = frozenset({"_format", "id", "text", "items", "rules"})
+_ALLOWED_TOP = frozenset({"_format", "id", "title", "text", "items", "rules"})
 _SCALAR_TYPES = frozenset({"string", "number", "integer", "boolean"})
 _BANNED_FIELD_KEYS = ("format", "formats", "$ref", "allOf", "oneOf", "anyOf")
 _RESERVED_FIELDS = frozenset(
@@ -170,8 +170,9 @@ def validate_insight_output(
     if size > _FILE_SOFT_BYTES:
         warnings.append(f"insight_output file size {size} exceeds 8 KB")
 
+    _accept_title(document.get("title"))
     spec_id = _optional_id(document.get("id"))
-    rules = _parse_rules(document.get("rules"))
+    rules = _parse_rules(document.get("rules"), warnings)
     text_desc, text_max, text_warns = _parse_text_schema(document.get("text"))
     warnings.extend(text_warns)
     items = _parse_items_schema(document.get("items"), warnings)
@@ -387,6 +388,14 @@ def _json_size(document: Mapping[str, Any]) -> int:
     return len(blob)
 
 
+def _accept_title(raw: Any) -> None:
+    """``title`` is a human label. It is not rendered into the hop prompt."""
+    if raw is None:
+        return
+    if not isinstance(raw, str):
+        raise TypeError("insight_output title must be a string")
+
+
 def _optional_id(raw: Any) -> str:
     if raw is None:
         return ""
@@ -397,7 +406,7 @@ def _optional_id(raw: Any) -> str:
     return raw
 
 
-def _parse_rules(raw: Any) -> tuple[str, ...]:
+def _parse_rules(raw: Any, warnings: list[str]) -> tuple[str, ...]:
     if raw is None:
         return ()
     if not isinstance(raw, list):
@@ -408,7 +417,14 @@ def _parse_rules(raw: Any) -> tuple[str, ...]:
     for item in raw:
         if not isinstance(item, str) or not item.strip():
             raise ValueError("insight_output rules must be non-empty strings")
-        rules.append(item.strip())
+        text, rule_warnings = _truncate_words(
+            item.strip(),
+            soft=_TEXT_SOFT_WORDS,
+            hard=_TEXT_HARD_WORDS,
+            label="insight_output.rules",
+        )
+        warnings.extend(rule_warnings)
+        rules.append(text)
     return tuple(rules)
 
 
@@ -451,6 +467,13 @@ def _parse_items_schema(
         raise ValueError(
             "insight_output items requires non-empty description (type-only is not enough)"
         )
+    description, desc_warnings = _truncate_words(
+        description.strip(),
+        soft=_TEXT_SOFT_WORDS,
+        hard=_TEXT_HARD_WORDS,
+        label="insight_output.items.description",
+    )
+    warnings.extend(desc_warnings)
     min_items = _require_int(
         raw.get("min_items"),
         label="items.min_items",
@@ -490,11 +513,40 @@ def _parse_items_schema(
     additional = inner.get("additional_properties", raw.get("additional_properties", False))
     if not isinstance(additional, bool):
         raise ValueError("insight_output additional_properties must be a boolean")
-    fields = tuple(_parse_field(str(name), spec) for name, spec in fields_raw.items())
-    return description.strip(), min_items, max_items, additional, fields
+    required_names = _required_names(inner.get("required"), set(fields_raw))
+    fields = tuple(
+        _parse_field(
+            str(name),
+            spec,
+            required=str(name) in required_names,
+            warnings=warnings,
+        )
+        for name, spec in fields_raw.items()
+    )
+    return description, min_items, max_items, additional, fields
 
 
-def _parse_field(name: str, spec: Any) -> InsightField:
+def _required_names(raw: Any, field_names: set[str]) -> frozenset[str]:
+    """``items.required`` is the only required-name set. Omitted means none."""
+    if raw is None:
+        return frozenset()
+    if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
+        raise ValueError("insight_output items.required must be a list of field names")
+    unknown = [item for item in raw if item not in field_names]
+    if unknown:
+        raise ValueError(
+            f"insight_output items.required names unknown field {unknown[0]!r}"
+        )
+    return frozenset(raw)
+
+
+def _parse_field(
+    name: str,
+    spec: Any,
+    *,
+    required: bool,
+    warnings: list[str],
+) -> InsightField:
     if not _FIELD_NAME_RE.fullmatch(name):
         raise ValueError(f"insight_output field name {name!r} is invalid")
     if name in _RESERVED_FIELDS:
@@ -502,6 +554,11 @@ def _parse_field(name: str, spec: Any) -> InsightField:
     if not isinstance(spec, dict):
         raise ValueError(
             f"insight_output field {name!r} must be {{type, description}} object"
+        )
+    if "required" in spec:
+        raise ValueError(
+            f"insight_output field {name!r} required is not a field flag; "
+            "list the name in items.required"
         )
     for banned in _BANNED_FIELD_KEYS:
         if banned in spec:
@@ -514,10 +571,14 @@ def _parse_field(name: str, spec: Any) -> InsightField:
             f"insight_output field {name!r} requires non-empty description "
             f"(type-only is not enough)"
         )
+    description, desc_warnings = _truncate_words(
+        description.strip(),
+        soft=_TEXT_SOFT_WORDS,
+        hard=_TEXT_HARD_WORDS,
+        label=f"insight_output.field.{name}.description",
+    )
+    warnings.extend(desc_warnings)
     type_name, nullable = _parse_type(spec.get("type"), name)
-    if "required" in spec and not isinstance(spec.get("required"), bool):
-        raise ValueError(f"insight_output field {name!r} required must be a boolean")
-    required = True if "required" not in spec else bool(spec.get("required"))
     max_chars = _FIELD_MAX_CHARS_DEFAULT
     if "max_chars" in spec:
         max_chars = _require_int(
@@ -534,7 +595,7 @@ def _parse_field(name: str, spec: Any) -> InsightField:
         name=name,
         type_name=type_name,
         nullable=nullable,
-        description=description.strip(),
+        description=description,
         required=required,
         max_chars=max_chars,
         enum=enum,
@@ -713,6 +774,8 @@ def _convert_value(field: InsightField, value: Any, *, on_error: str) -> tuple[s
         if not isinstance(value, str):
             return _bad_value(field, on_error=on_error), None
         text = value.strip()
+        if field.required and text == "":
+            return _bad_value(field, on_error=on_error), None
         if len(text) > field.max_chars:
             text = text[: field.max_chars]
         if field.enum and text not in field.enum:

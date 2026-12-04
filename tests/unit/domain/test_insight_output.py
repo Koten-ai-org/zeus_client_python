@@ -31,13 +31,13 @@ def _doc() -> dict:
             "max_items": 20,
             "items": {
                 "type": "object",
+                "required": ["name", "abv"],
                 "fields": {
                     "name": {"type": "string", "description": "Beer name."},
                     "abv": {"type": "number", "description": "Alcohol by volume."},
                     "note": {
                         "type": ["string", "null"],
                         "description": "Optional note.",
-                        "required": False,
                     },
                 },
             },
@@ -125,6 +125,7 @@ def test_render_hard_truncates_at_2500() -> None:
     doc["items"]["items"]["fields"] = {
         f"f{i}": {"type": "string", "description": "word " * 80} for i in range(12)
     }
+    doc["items"]["items"].pop("required", None)
     spec = validate_insight_output(doc)
     block, warnings = render_insight_output_block(spec)
     assert len(block) <= 2500
@@ -229,3 +230,128 @@ def test_parse_truncates_text_and_strips_unknown_keys_once() -> None:
         {"name": "Stout", "abv": 5},
     ]
     assert "insight_output.additional_properties:extra" in parsed.warnings
+
+
+def _design_example() -> dict:
+    """§12.6.2 beer-card file. ``title`` is stored nowhere and not rendered."""
+    return {
+        "_format": "zeus.insight_output.v1",
+        "id": "beer-card-v1",
+        "title": "Beer cards after Pour",
+        "rules": [
+            "Use only values present in the Zeus tool results already in this conversation.",
+            "One object per beer you keep. Omit a beer that does not match the user's constraints.",
+            "If the tool result is empty, return an empty items array and say so in text.",
+            "Do not invent a brewery, a style, a price, or a rating.",
+        ],
+        "text": {
+            "type": "string",
+            "description": (
+                "Short answer for the chat bubble. Name the count and the most useful fact. "
+                "Leave the table to items."
+            ),
+            "max_chars": 600,
+        },
+        "items": {
+            "type": "array",
+            "description": "Rows the beer list should render after processing.",
+            "min_items": 0,
+            "max_items": 12,
+            "items": {
+                "type": "object",
+                "additional_properties": False,
+                "required": ["name"],
+                "fields": {
+                    "name": {
+                        "type": "string",
+                        "description": "Beer name from the tool result.",
+                    },
+                    "style": {
+                        "type": ["string", "null"],
+                        "description": "Style string from the tool result, or null if absent.",
+                    },
+                    "abv": {
+                        "type": ["number", "null"],
+                        "description": "ABV number from the tool result, or null if absent.",
+                    },
+                    "why": {
+                        "type": "string",
+                        "description": (
+                            "One short clause, grounded in fields on that same row, "
+                            "saying why it matches the question."
+                        ),
+                    },
+                },
+            },
+        },
+    }
+
+
+def test_design_example_keeps_a_name_only_row() -> None:
+    spec = validate_insight_output(_design_example())
+    block, warnings = render_insight_output_block(spec)
+    assert "Beer cards after Pour" not in block
+    assert "- name (string, required): Beer name from the tool result." in block
+    assert "- style (string or null, optional):" in block
+    assert "- abv (number or null, optional):" in block
+    assert "- why (string, optional):" in block
+    assert warnings == []
+    parsed = parse_insight_output(
+        json.dumps(
+            {
+                "text": "One beer.",
+                "items": [
+                    {"name": "IPA"},
+                    {"style": "stout"},
+                ],
+            }
+        ),
+        spec,
+    )
+    assert parsed.ok is True
+    assert list(parsed.items) == [{"name": "IPA"}]
+    assert parsed.dropped_rows == 1
+
+
+def test_empty_required_string_drops_the_row() -> None:
+    spec = validate_insight_output(_doc())
+    parsed = parse_insight_output(
+        json.dumps(
+            {
+                "text": "One.",
+                "items": [
+                    {"name": "  ", "abv": 5},
+                    {"name": "Stout", "abv": 5},
+                ],
+            }
+        ),
+        spec,
+    )
+    assert parsed.ok is True
+    assert list(parsed.items) == [{"name": "Stout", "abv": 5}]
+    assert parsed.dropped_rows == 1
+
+
+def test_rules_and_field_descriptions_hard_cap_at_80_words() -> None:
+    doc = _doc()
+    long = " ".join(f"w{i}" for i in range(90))
+    doc["rules"] = [long]
+    doc["items"]["items"]["fields"]["name"]["description"] = long
+    spec = validate_insight_output(doc)
+    name = next(field for field in spec.fields if field.name == "name")
+    assert len(spec.rules[0].split()) == 80
+    assert len(name.description.split()) == 80
+    assert any(
+        warning.startswith("insight_output.rules truncated hard") for warning in spec.warnings
+    )
+    assert any(
+        warning.startswith("insight_output.field.name.description truncated hard")
+        for warning in spec.warnings
+    )
+
+
+def test_per_field_required_points_at_items_required() -> None:
+    doc = _doc()
+    doc["items"]["items"]["fields"]["note"]["required"] = False
+    with pytest.raises(ValueError, match="items.required"):
+        validate_insight_output(doc)

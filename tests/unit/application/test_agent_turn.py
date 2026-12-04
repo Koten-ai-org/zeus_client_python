@@ -13,10 +13,10 @@ import pytest
 from zeus_client.application.agent_turn import (
     CHEAP_FINAL_STATIC_ANSWER,
     INSIGHT_AFTER_ZEUS_INSTRUCTION,
-    INSIGHT_OUTPUT_SAFETY,
     AgentTurnUseCase,
     run_agent_turn,
 )
+from zeus_client.application.insight_hop import INSIGHT_OUTPUT_SAFETY
 from zeus_client.application.middleware import (
     MiddlewareChain,
     MiddlewareContext,
@@ -1178,6 +1178,7 @@ def _insight_document(*, spec_id: str = "pour-rows", field_name: str = "name") -
             "max_items": 5,
             "items": {
                 "type": "object",
+                "required": [field_name],
                 "fields": {
                     field_name: {"type": "string", "description": "Row value."},
                 },
@@ -1231,11 +1232,11 @@ async def test_insight_output_ignored_when_ai_process_false(
     rewind: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(
-        "zeus_client.application.agent_turn.resolve_insight_output_path",
+        "zeus_client.application.insight_hop.resolve_insight_output_path",
         _forbid_insight_io,
     )
     monkeypatch.setattr(
-        "zeus_client.application.agent_turn.load_insight_output_file",
+        "zeus_client.application.insight_hop.load_insight_output_file",
         _forbid_insight_io,
     )
     (tmp_path / "insight_output.json").write_text("{", encoding="utf-8")
@@ -1268,11 +1269,11 @@ async def test_insight_output_ignored_when_rewind_false(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(
-        "zeus_client.application.agent_turn.resolve_insight_output_path",
+        "zeus_client.application.insight_hop.resolve_insight_output_path",
         _forbid_insight_io,
     )
     monkeypatch.setattr(
-        "zeus_client.application.agent_turn.load_insight_output_file",
+        "zeus_client.application.insight_hop.load_insight_output_file",
         _forbid_insight_io,
     )
     (tmp_path / "insight_output_analytics.json").write_text("{not json", encoding="utf-8")
@@ -1331,11 +1332,11 @@ async def test_empty_message_does_not_open_insight_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(
-        "zeus_client.application.agent_turn.resolve_insight_output_path",
+        "zeus_client.application.insight_hop.resolve_insight_output_path",
         _forbid_insight_io,
     )
     monkeypatch.setattr(
-        "zeus_client.application.agent_turn.load_insight_output_file",
+        "zeus_client.application.insight_hop.load_insight_output_file",
         _forbid_insight_io,
     )
     llm = ScriptedLlm()
@@ -1553,15 +1554,62 @@ async def test_insight_output_invalid_file_fails_before_llm(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+async def test_insight_output_invalid_settings_fails_before_llm() -> None:
+    doc = _insight_document()
+    doc["items"]["items"]["fields"]["abv"] = {"type": "number"}
+    llm = _terminating_llm(LlmResponse(content="should not run", tool_calls=()))
+    result = await run_agent_turn(
+        TurnRequest(
+            message="list beers",
+            tools=(FIND_TOOL, RETURN_TOOL),
+            settings=_insight_settings(insight_output=doc),
+        ),
+        llm=llm,
+        zeus=_beer_zeus(),
+        debug_policy=DebugPolicy(rewind=True),
+    )
+    assert result.status is TurnStatus.ERROR
+    assert result.error is not None
+    assert result.error.code == "030002"
+    assert result.error.retryable is False
+    assert result.error.component == "catalog/config"
+    assert result.error.message.startswith("insight_output invalid: settings:")
+    assert "type-only" in result.error.message
+    assert llm.calls == []
+
+
+@pytest.mark.asyncio
+async def test_broken_settings_insight_output_is_ignored_when_rewind_false() -> None:
+    doc = _insight_document()
+    doc["items"]["items"]["fields"]["abv"] = {"type": "number"}
+    llm = _terminating_llm(LlmResponse(content="Prose after Zeus.", tool_calls=()))
+    result = await run_agent_turn(
+        TurnRequest(
+            message="list beers",
+            tools=(FIND_TOOL, RETURN_TOOL),
+            settings=_insight_settings(insight_output=doc),
+        ),
+        llm=llm,
+        zeus=_beer_zeus(),
+        debug_policy=DebugPolicy(rewind=False),
+    )
+    assert result.status is TurnStatus.OK
+    assert result.answer == "Prose after Zeus."
+    assert result.debug.ai_process_result_exit == "insight"
+    assert len(llm.calls) == 2
+    assert any(n == "insight_output ignored: rewind=false" for n in result.debug.notes)
+
+
+@pytest.mark.asyncio
 async def test_insight_output_argument_beats_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(
-        "zeus_client.application.agent_turn.resolve_insight_output_path",
+        "zeus_client.application.insight_hop.resolve_insight_output_path",
         _forbid_insight_io,
     )
     monkeypatch.setattr(
-        "zeus_client.application.agent_turn.load_insight_output_file",
+        "zeus_client.application.insight_hop.load_insight_output_file",
         _forbid_insight_io,
     )
     (tmp_path / "insight_output.json").write_text("{", encoding="utf-8")
@@ -1594,11 +1642,11 @@ async def test_insight_output_settings_beats_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(
-        "zeus_client.application.agent_turn.resolve_insight_output_path",
+        "zeus_client.application.insight_hop.resolve_insight_output_path",
         _forbid_insight_io,
     )
     monkeypatch.setattr(
-        "zeus_client.application.agent_turn.load_insight_output_file",
+        "zeus_client.application.insight_hop.load_insight_output_file",
         _forbid_insight_io,
     )
     (tmp_path / "insight_output.json").write_text("{", encoding="utf-8")

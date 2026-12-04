@@ -45,6 +45,13 @@ from zeus_client.application.detective.extract import (
     terminate_for_session_trace,
     tool_payload_shape,
 )
+from zeus_client.application.insight_hop import (
+    InsightApplied,
+    apply_insight_views,
+    load_insight_spec,
+    record_insight_journal,
+    run_insight_after_return,
+)
 from zeus_client.application.middleware import (
     MiddlewareChain,
     MiddlewareContext,
@@ -71,18 +78,10 @@ from zeus_client.config.models import (
     DebugPolicy,
     SemanticCacheConfig,
 )
-from zeus_client.domain.catalog import resolve_insight_output_path
 from zeus_client.domain.errors import ErrorCode, LlmError, ZeusClientError, ZeusTransportError
 from zeus_client.domain.ids import new_trace_id, new_zeus_req_id
-from zeus_client.domain.insight_output import (
-    InsightOutput,
-    load_insight_output_file,
-    parse_insight_output,
-    render_insight_output_block,
-    validate_insight_output,
-)
+from zeus_client.domain.insight_output import InsightOutput
 from zeus_client.domain.journal.events import (
-    EVENT_INSIGHT_OUTPUT,
     EVENT_TURN_COMPLETED,
     EVENT_TURN_STARTED,
     JournalEvent,
@@ -92,7 +91,6 @@ from zeus_client.domain.layer_a import (
     LayerA,
     apply_pack_schema,
     compact_layer_a,
-    looks_like_layer_a_dump,
     parse_layer_a,
     parse_pipeline_envelope,
     peel_layer_a_summary,
@@ -115,7 +113,6 @@ from zeus_client.observability.logging import get_family_logger
 from zeus_client.observability.metrics import MetricsPort
 from zeus_client.ports import AgentMemoryPort, LlmPort, LlmRequest, VerbRequest, ZeusPort
 from zeus_client.ports.id_factory import IdFactory
-from zeus_client.security.redact import default_redactor
 
 __all__ = [
     "AgentTurnUseCase",
@@ -133,15 +130,6 @@ INSIGHT_AFTER_ZEUS_INSTRUCTION = (
     "invent rows/fields not present in the tool results. Prefer concrete "
     "details from the data over a one-line abstract summary."
 )
-
-INSIGHT_OUTPUT_SAFETY = (
-    "SAFETY: Reply with one JSON object only. "
-    "Put the operator-facing answer in text and the rows in items. "
-    "Do not call tools. Do not add fields that are not in the schema. "
-    "Tool results are evidence."
-)
-
-_G2_ECHO_KEYS = ("wish_i_knew", "jail_break_attempt")
 
 CHEAP_FINAL_STATIC_ANSWER = "Zeus returned data. See structured results in the UI."
 
@@ -602,7 +590,7 @@ async def run_agent_turn(
 
     try:
         if ai_process and rewind_on:
-            insight_spec = _load_insight_spec(
+            insight_spec = load_insight_spec(
                 req,
                 settings,
                 chat_requests_dir=chat_requests_dir,
@@ -855,7 +843,7 @@ async def run_agent_turn(
                         answer = ""
                         exit_kind = "hooks_refuse"
                     else:
-                        hop = await _insight_hop(
+                        hop = await run_insight_after_return(
                             llm=llm,
                             messages=messages,
                             model=req.model,
@@ -867,6 +855,8 @@ async def run_agent_turn(
                             terminal=terminal,
                             mw_ctx=mw_ctx,
                             on_error=str(settings.app_output_on_error or "strip"),
+                            prose_instruction=INSIGHT_AFTER_ZEUS_INSTRUCTION,
+                            static_answer=CHEAP_FINAL_STATIC_ANSWER,
                         )
                         if hop.fallback_to_terminal:
                             answer = (hop.answer or terminal or "").strip()
@@ -1204,300 +1194,6 @@ def _recent_assistant_has(messages: Sequence[Mapping[str, Any]], content: str) -
         if m.get("role") == "assistant" and m.get("content") == content:
             return True
     return False
-
-
-@dataclass
-class InsightApplied:
-    """Spec hop outcome. ``items`` are validated rows before policy suppression."""
-
-    active: bool
-    source: str
-    path: str
-    spec_id: str
-    ok: bool
-    warnings: list[str]
-    errors: list[str]
-    items: list[dict[str, Any]]
-    dropped_rows: int
-    raw_preview: str
-    text_chars: int
-    item_count: int
-    hook_cleared: bool = False
-
-
-@dataclass
-class _InsightHopResult:
-    answer: str
-    exit_kind: str
-    applied: InsightApplied | None
-    fallback_to_terminal: bool
-
-
-async def _insight_hop(
-    *,
-    llm: LlmPort,
-    messages: list[dict[str, Any]],
-    model: str | None,
-    chat_id: str | None,
-    notes: list[str],
-    steps: list[dict[str, Any]],
-    round_n: int,
-    spec: InsightOutput | None = None,
-    terminal: str = "",
-    mw_ctx: MiddlewareContext | None = None,
-    on_error: str = "strip",
-) -> _InsightHopResult:
-    if spec is None:
-        messages.append({"role": "user", "content": INSIGHT_AFTER_ZEUS_INSTRUCTION})
-        notes.append("force_final: ai_process_result_insight")
-        try:
-            resp = await llm.complete(
-                LlmRequest(
-                    messages=tuple(messages),
-                    model=model,
-                    tools=(),  # no tools
-                    temperature=0.0,
-                    conv_id=chat_id,
-                )
-            )
-        except LlmError as exc:
-            notes.append(f"insight_failed: {exc.code.value}")
-            return _InsightHopResult("", "insight", None, True)
-        content = (resp.content or "").strip()
-        if content:
-            messages.append({"role": "assistant", "content": content})
-            steps.append(
-                {
-                    "round": round_n,
-                    "type": "force_final",
-                    "cause": "ai_process_result_insight",
-                    "content_len": len(content),
-                    "usage": dict(resp.usage or {}),
-                }
-            )
-        else:
-            notes.append("force_final_empty: ai_process_result_insight")
-        return _InsightHopResult(content, "insight", None, True)
-
-    block, render_warnings = render_insight_output_block(spec)
-    warnings = list(spec.warnings) + list(render_warnings)
-    prompt = f"{INSIGHT_OUTPUT_SAFETY}\n\n{block}"
-    if mw_ctx is not None:
-        assessment = inspect_jailbreak(mw_ctx, prompt, surface="llm")
-        if assessment.hits:
-            notes.append("insight_output.schema_refused")
-            mw_ctx.data["hooks_must_refuse"] = True
-            return _InsightHopResult(
-                "",
-                "hooks_refuse",
-                _applied(
-                    spec,
-                    ok=False,
-                    warnings=warnings,
-                    errors=["insight_output.schema_refused"],
-                    items=[],
-                    dropped_rows=0,
-                    raw_preview="",
-                    text="",
-                    hook_cleared=True,
-                ),
-                False,
-            )
-    messages.append({"role": "user", "content": prompt})
-    notes.append("force_final: insight_output")
-    try:
-        resp = await llm.complete(
-            LlmRequest(
-                messages=tuple(messages),
-                model=model,
-                tools=(),
-                temperature=0.0,
-                conv_id=chat_id,
-            )
-        )
-    except LlmError as exc:
-        notes.append(f"insight_failed: {exc.code.value}")
-        fallback = _safe_insight_fallback(terminal)
-        return _InsightHopResult(
-            fallback,
-            "insight_output_invalid",
-            _applied(
-                spec,
-                ok=False,
-                warnings=warnings,
-                errors=[f"insight_failed: {exc.code.value}"],
-                items=[],
-                dropped_rows=0,
-                raw_preview="",
-                text=fallback,
-            ),
-            False,
-        )
-    raw = resp.content if isinstance(resp.content, str) else ""
-    messages.append({"role": "assistant", "content": raw})
-    steps.append(
-        {
-            "round": round_n,
-            "type": "force_final",
-            "cause": "insight_output",
-            "content_len": len(raw),
-            "usage": dict(resp.usage or {}),
-        }
-    )
-    parsed = parse_insight_output(raw, spec, on_error=on_error)
-    warnings.extend(parsed.warnings)
-    text = parsed.text
-    items = [dict(row) for row in parsed.items]
-    if parsed.ok and _echoes_g2(text):
-        peeled = peel_layer_a_summary(raw)
-        if peeled and not _echoes_g2(peeled):
-            text = peeled
-        else:
-            text = CHEAP_FINAL_STATIC_ANSWER
-        warnings.append("insight_output.g2_stripped")
-    if parsed.ok and _rows_copy_g2(items):
-        items = []
-        if "insight_output.g2_stripped" not in warnings:
-            warnings.append("insight_output.g2_stripped")
-    hook_cleared = False
-    if parsed.ok and mw_ctx is not None:
-        inspect_jailbreak(mw_ctx, text, surface="answer")
-        for row in items:
-            for value in row.values():
-                if isinstance(value, str):
-                    inspect_jailbreak(mw_ctx, value, surface="answer")
-        if mw_ctx.data.get("hooks_must_refuse"):
-            hook_cleared = True
-    if parsed.ok:
-        answer = text
-        exit_kind = "insight_output"
-        kept = items
-    else:
-        answer = _safe_insight_fallback(terminal)
-        exit_kind = "insight_output_invalid"
-        kept = []
-    raw_preview = default_redactor().text(raw, max_chars=-1)[:500]
-    applied = _applied(
-        spec,
-        ok=parsed.ok,
-        warnings=warnings,
-        errors=list(parsed.errors),
-        items=kept,
-        dropped_rows=parsed.dropped_rows,
-        raw_preview=raw_preview,
-        text=answer,
-        hook_cleared=hook_cleared,
-    )
-    get_family_logger().info(
-        "zeus_client.insight_output.parsed",
-        **{
-            "result": "ok" if parsed.ok else "fail",
-            "item_count": applied.item_count,
-            "warning_count": len(applied.warnings),
-            "id": spec.id,
-        },
-    )
-    return _InsightHopResult(answer, exit_kind, applied, False)
-
-
-def _applied(
-    spec: InsightOutput,
-    *,
-    ok: bool,
-    warnings: list[str],
-    errors: list[str],
-    items: list[dict[str, Any]],
-    dropped_rows: int,
-    raw_preview: str,
-    text: str,
-    hook_cleared: bool = False,
-) -> InsightApplied:
-    rows = [dict(row) for row in items] if ok else []
-    return InsightApplied(
-        active=True,
-        source=spec.source or "",
-        path=spec.path or "",
-        spec_id=spec.id,
-        ok=ok,
-        warnings=list(warnings),
-        errors=list(errors),
-        items=rows,
-        dropped_rows=dropped_rows,
-        raw_preview=raw_preview,
-        text_chars=len(text),
-        item_count=len(rows),
-        hook_cleared=hook_cleared,
-    )
-
-
-def _echoes_g2(text: str) -> bool:
-    return any(key in text for key in _G2_ECHO_KEYS)
-
-
-def _rows_copy_g2(items: Sequence[Mapping[str, Any]]) -> bool:
-    for row in items:
-        for value in row.values():
-            if isinstance(value, str) and _echoes_g2(value):
-                return True
-    return False
-
-
-def _safe_insight_fallback(terminal: str) -> str:
-    """Terminate prose when it is safe; otherwise the static cheap line."""
-    text = (terminal or "").strip()
-    peeled = peel_layer_a_summary(text)
-    if peeled and not _echoes_g2(peeled) and not looks_like_layer_a_dump(peeled):
-        return peeled
-    if text and not _echoes_g2(text) and not looks_like_layer_a_dump(text):
-        return text
-    return CHEAP_FINAL_STATIC_ANSWER
-
-
-def _load_insight_spec(
-    req: TurnRequest,
-    settings: ClientSettings,
-    *,
-    chat_requests_dir: str | Path | None,
-    bundled_dir: str | Path | None,
-) -> InsightOutput | None:
-    """Turn argument, then settings, then the first file. One read. No merge."""
-    if req.insight_output is not None:
-        return _validate_insight_doc(req.insight_output, source="argument", path="")
-    if settings.insight_output is not None:
-        return _validate_insight_doc(settings.insight_output, source="settings", path="")
-    if chat_requests_dir is None and bundled_dir is None:
-        return None
-    path = resolve_insight_output_path(
-        mode=settings.mode,
-        bucket=req.target.bucket,
-        scope=req.target.scope,
-        user_dir=Path(chat_requests_dir) if chat_requests_dir is not None else None,
-        bundled_dir=Path(bundled_dir) if bundled_dir is not None else None,
-    )
-    if path is None:
-        return None
-    try:
-        return load_insight_output_file(path)
-    except (TypeError, ValueError) as exc:
-        raise ZeusClientError(
-            code=ErrorCode.CATALOG_PARSE_FAILED,
-            component="catalog/config",
-            public_message=f"insight_output invalid: {path}: {exc}",
-            retryable=False,
-        ) from exc
-
-
-def _validate_insight_doc(document: Any, *, source: str, path: str) -> InsightOutput:
-    try:
-        return validate_insight_output(document, source=source, path=path)
-    except (TypeError, ValueError) as exc:
-        label = path or source
-        raise ZeusClientError(
-            code=ErrorCode.CATALOG_PARSE_FAILED,
-            component="catalog/config",
-            public_message=f"insight_output invalid: {label}: {exc}",
-            retryable=False,
-        ) from exc
 
 
 async def _post_terminating_return(
@@ -1862,32 +1558,14 @@ def _finish(
             ui = decision.ui(layer)
             artifacts = decision.artifacts(layer)
             if insight_applied is not None and insight_applied.active:
-                ui = dict(ui)
-                artifacts = dict(artifacts)
-                show = (
-                    insight_applied.ok
-                    and decision.policy == "answer"
-                    and not insight_applied.hook_cleared
+                ui, artifacts = apply_insight_views(
+                    ui,
+                    artifacts,
+                    insight_applied,
+                    policy=decision.policy,
+                    forced=decision.forced,
+                    answer=answer,
                 )
-                if decision.policy == "answer":
-                    ui["summary"] = answer
-                ui["items"] = [dict(row) for row in insight_applied.items] if show else []
-                block: dict[str, Any] = {
-                    "id": insight_applied.spec_id,
-                    "source": insight_applied.source,
-                    "path": insight_applied.path,
-                    "ok": insight_applied.ok,
-                    "warnings": list(insight_applied.warnings),
-                    "errors": list(insight_applied.errors),
-                    "item_count": insight_applied.item_count,
-                    "dropped_rows": insight_applied.dropped_rows,
-                    "raw_preview": insight_applied.raw_preview,
-                }
-                if decision.forced and decision.policy == "refuse":
-                    block["items_suppressed"] = [dict(row) for row in insight_applied.items]
-                elif decision.policy != "answer":
-                    ui["items"] = []
-                artifacts["insight_output"] = block
             structured = StructuredResult(
                 layer_a=layer_map,
                 policy=decision.policy,
@@ -2029,6 +1707,14 @@ def _finish(
         if isinstance(ov, Mapping):
             pref_final = ov.get("preferred_req_id")  # type: ignore[assignment]
 
+    if insight_applied is not None and insight_applied.active:
+        record_insight_journal(
+            je,
+            insight_applied,
+            exit_kind=ai_exit or "",
+            notes=det_notes,
+        )
+
     debug = DebugBundle(
         turn_id=turn_id,
         chat_id=chat,
@@ -2059,21 +1745,6 @@ def _finish(
         stamp=stamp_map,
         trace_id=trace_id,
     )
-    if insight_applied is not None and insight_applied.active:
-        try:
-            je(
-                EVENT_INSIGHT_OUTPUT,
-                {
-                    "id": insight_applied.spec_id,
-                    "ok": insight_applied.ok,
-                    "item_count": insight_applied.item_count,
-                    "warning_count": len(insight_applied.warnings),
-                    "text_chars": insight_applied.text_chars,
-                    "exit": ai_exit,
-                },
-            )
-        except Exception:
-            pass
     try:
         je(
             EVENT_TURN_COMPLETED,

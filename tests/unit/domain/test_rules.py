@@ -135,9 +135,9 @@ def test_prepare_settings_accepts_insight_output_without_flipping_ai_process() -
     assert s.insight_output["_format"] == "zeus.insight_output.v1"
 
 
-def test_prepare_settings_rejects_type_only_insight_field() -> None:
+def test_prepare_settings_keeps_a_type_only_insight_field() -> None:
     doc = _insight_output_doc()
     doc["items"]["items"]["fields"]["abv"] = {"type": "number"}
-    with pytest.raises(ValueError, match="abv") as exc:
-        prepare_settings({"insight_output": doc})
-    assert "type-only" in str(exc.value)
+    s = prepare_settings({"insight_output": doc})
+    assert s.ai_process_result is False
+    assert s.insight_output["items"]["items"]["fields"]["abv"] == {"type": "number"}
