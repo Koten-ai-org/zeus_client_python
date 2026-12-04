@@ -4,6 +4,18 @@
 
 ---
 
+## 2.5.7 — 2026-12-04
+
+### Added
+
+- When `ai_process_result` and effective `rewind` are both true, and a valid `zeus.insight_output.v1` document is present, the insight hop returns text plus validated rows. `result.answer` is the text. `structured.ui` items are the rows. The document comes from the turn argument, then `ClientSettings.insight_output`, then the first existing insight output file. A missing or flag-gated schema keeps the prose or cheap hop. An invalid document fails the turn before the LLM call with catalog/config error `030002`. Title is accepted and stays out of the model prompt. Required names come only from `items.required`. Rules and field descriptions truncate at 80 words. An empty required string drops the row. (ZCP-141)
+
+### Changed
+
+- The available Zeus 1.0.0 client package is `kotenai-zeus-client` tag `v2.5.7`. `v2.5.6` is the previous tag. Auth on `v2.5.7` is `basic`, `bearer`, and `session`. PAT and M2M stay disabled (ZCP-124).
+
+---
+
 ## 2.5.6 — 2026-12-01
 
 ### Changed
