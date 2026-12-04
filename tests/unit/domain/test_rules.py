@@ -107,3 +107,37 @@ def test_prepare_settings_merges() -> None:
 
 def test_ai_process_result_package_default_false() -> None:
     assert ClientSettings().ai_process_result is False
+    assert ClientSettings().insight_output is None
+
+
+def _insight_output_doc() -> dict:
+    return {
+        "_format": "zeus.insight_output.v1",
+        "id": "pour-rows",
+        "text": {"type": "string", "description": "Operator-facing answer."},
+        "items": {
+            "type": "array",
+            "description": "Rows for the UI.",
+            "items": {
+                "type": "object",
+                "fields": {
+                    "name": {"type": "string", "description": "Beer name."},
+                },
+            },
+        },
+    }
+
+
+def test_prepare_settings_accepts_insight_output_without_flipping_ai_process() -> None:
+    s = prepare_settings({"insight_output": _insight_output_doc()})
+    assert s.ai_process_result is False
+    assert s.insight_output is not None
+    assert s.insight_output["_format"] == "zeus.insight_output.v1"
+
+
+def test_prepare_settings_keeps_a_type_only_insight_field() -> None:
+    doc = _insight_output_doc()
+    doc["items"]["items"]["fields"]["abv"] = {"type": "number"}
+    s = prepare_settings({"insight_output": doc})
+    assert s.ai_process_result is False
+    assert s.insight_output["items"]["items"]["fields"]["abv"] == {"type": "number"}

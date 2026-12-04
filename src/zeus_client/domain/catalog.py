@@ -42,6 +42,7 @@ __all__ = [
     "lineage_base_id",
     "check_lineage",
     "resolve_catalog_path",
+    "resolve_insight_output_path",
     "extract_scope_brief",
     "merge_scope_brief",
     "normalize_chat_request_shape",
@@ -241,6 +242,58 @@ def resolve_catalog_path(
             try:
                 if p.is_file():
                     return p
+            except OSError:
+                continue
+    return None
+
+
+def insight_output_filenames(mode: str) -> list[str]:
+    """Mode-specific name first, then the generic file in the same directory."""
+    names: list[str] = []
+    m = (mode or "").strip()
+    if _is_single_path_component(m) and ".." not in m:
+        names.append(f"insight_output_{m}.json")
+    names.append("insight_output.json")
+    out: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        if name not in seen:
+            seen.add(name)
+            out.append(name)
+    return out
+
+
+def resolve_insight_output_path(
+    *,
+    mode: str,
+    bucket: str | None,
+    scope: str | None,
+    user_dir: Path | None,
+    bundled_dir: Path | None = None,
+) -> Path | None:
+    """First existing insight schema. No rglob and no sibling-scope search.
+
+    Order: scope dir, user general, bundled. Inside a directory the
+    mode-specific file beats ``insight_output.json``. A missing file is
+    ``None``; the caller validates the one path that exists and does not
+    continue after a bad document.
+    """
+    names = insight_output_filenames(mode)
+    locations: list[Path] = []
+    if user_dir is not None:
+        root = Path(user_dir)
+        if bucket and scope:
+            locations.append(root / scope_chat_requests_subdir(bucket, scope))
+        locations.append(root)
+    if bundled_dir is not None:
+        locations.append(Path(bundled_dir))
+
+    for loc in locations:
+        for name in names:
+            path = loc / name
+            try:
+                if path.is_file():
+                    return path
             except OSError:
                 continue
     return None

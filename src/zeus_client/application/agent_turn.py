@@ -19,6 +19,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from zeus_client.adapters.zeus_http.headers import (
@@ -43,6 +44,13 @@ from zeus_client.application.detective.extract import (
     system_prompt_of,
     terminate_for_session_trace,
     tool_payload_shape,
+)
+from zeus_client.application.insight_hop import (
+    InsightApplied,
+    apply_insight_views,
+    load_insight_spec,
+    record_insight_journal,
+    run_insight_after_return,
 )
 from zeus_client.application.middleware import (
     MiddlewareChain,
@@ -72,6 +80,7 @@ from zeus_client.config.models import (
 )
 from zeus_client.domain.errors import ErrorCode, LlmError, ZeusClientError, ZeusTransportError
 from zeus_client.domain.ids import new_trace_id, new_zeus_req_id
+from zeus_client.domain.insight_output import InsightOutput
 from zeus_client.domain.journal.events import (
     EVENT_TURN_COMPLETED,
     EVENT_TURN_STARTED,
@@ -257,6 +266,8 @@ class AgentTurnUseCase:
     semantic_cache: SemanticCacheConfig | None = None
     auth_mode: str = "none"
     metrics: MetricsPort | None = None
+    chat_requests_dir: str | None = None
+    bundled_chat_requests_dir: str | Path | None = None
 
     async def run(self, req: TurnRequest) -> TurnResult:
         return await run_agent_turn(
@@ -272,6 +283,8 @@ class AgentTurnUseCase:
             semantic_cache=self.semantic_cache,
             auth_mode=self.auth_mode,
             metrics=self.metrics,
+            chat_requests_dir=self.chat_requests_dir,
+            bundled_chat_requests_dir=self.bundled_chat_requests_dir,
         )
 
 
@@ -296,6 +309,8 @@ async def run_agent_turn(
     semantic_cache: SemanticCacheConfig | None = None,
     auth_mode: str = "none",
     metrics: MetricsPort | None = None,
+    chat_requests_dir: str | Path | None = None,
+    bundled_chat_requests_dir: str | Path | None = None,
 ) -> TurnResult:
     settings = prepare_settings(req.settings or default_settings or ClientSettings())
     sc = req.semantic_cache or semantic_cache or SemanticCacheConfig()
@@ -325,6 +340,7 @@ async def run_agent_turn(
             chat_id=req.chat_id,
             model=req.model,
             enable_sessions=req.enable_sessions,
+            insight_output=req.insight_output,
         )
     turn_id = ids.turn_id() if ids is not None else new_zeus_req_id()
     chat_id = (req.chat_id or "").strip() or (
@@ -452,6 +468,12 @@ async def run_agent_turn(
         max_rounds = 2
         notes.append("ai_process_result=true: max_rounds raised to 2 for insight turn")
     notes.append(f"ai_process_result={str(ai_process).lower()}")
+    rewind_on = bool(dbg_pol.rewind)
+    insight_spec: InsightOutput | None = None
+    if not ai_process:
+        notes.append("insight_output ignored: ai_process_result=false")
+    elif not rewind_on:
+        notes.append("insight_output ignored: rewind=false")
 
     system = _system_from_request(req)
     tools = _tools_from_request(req)
@@ -567,6 +589,17 @@ async def run_agent_turn(
         chat_session_id = str(session_handle.session_id)
 
     try:
+        if ai_process and rewind_on:
+            insight_spec = load_insight_spec(
+                req,
+                settings,
+                chat_requests_dir=chat_requests_dir,
+                bundled_dir=bundled_chat_requests_dir,
+            )
+            if insight_spec is None:
+                notes.append("insight_output=absent")
+            else:
+                notes.append(f"insight_output source={insight_spec.source}")
         for rnd in range(1, max_rounds + 1):
             if skip_loop:
                 break
@@ -805,17 +838,34 @@ async def run_agent_turn(
             if outcome.return_seen:
                 terminal = (outcome.terminal_summary or "").strip()
                 if ai_process:
-                    synth = await _insight_hop(
-                        llm=llm,
-                        messages=messages,
-                        model=req.model,
-                        chat_id=chat_id,
-                        notes=notes,
-                        steps=steps,
-                        round_n=rnd,
-                    )
-                    answer = (synth or terminal or "").strip()
-                    exit_kind = "insight"
+                    if mw_ctx.data.get("hooks_must_refuse"):
+                        notes.append("jailbreak.abort_turn")
+                        answer = ""
+                        exit_kind = "hooks_refuse"
+                    else:
+                        hop = await run_insight_after_return(
+                            llm=llm,
+                            messages=messages,
+                            model=req.model,
+                            chat_id=chat_id,
+                            notes=notes,
+                            steps=steps,
+                            round_n=rnd,
+                            spec=insight_spec,
+                            terminal=terminal,
+                            mw_ctx=mw_ctx,
+                            on_error=str(settings.app_output_on_error or "strip"),
+                            prose_instruction=INSIGHT_AFTER_ZEUS_INSTRUCTION,
+                            static_answer=CHEAP_FINAL_STATIC_ANSWER,
+                        )
+                        if hop.fallback_to_terminal:
+                            answer = (hop.answer or terminal or "").strip()
+                            exit_kind = "insight"
+                        else:
+                            answer = hop.answer
+                            exit_kind = hop.exit_kind
+                        if hop.applied is not None:
+                            finish_kw["insight_applied"] = hop.applied
                     notes.append(
                         "ai_process_result=true after terminating Zeus tool; insight synthesis"
                     )
@@ -1144,48 +1194,6 @@ def _recent_assistant_has(messages: Sequence[Mapping[str, Any]], content: str) -
         if m.get("role") == "assistant" and m.get("content") == content:
             return True
     return False
-
-
-async def _insight_hop(
-    *,
-    llm: LlmPort,
-    messages: list[dict[str, Any]],
-    model: str | None,
-    chat_id: str | None,
-    notes: list[str],
-    steps: list[dict[str, Any]],
-    round_n: int,
-) -> str:
-    messages.append({"role": "user", "content": INSIGHT_AFTER_ZEUS_INSTRUCTION})
-    notes.append("force_final: ai_process_result_insight")
-    try:
-        resp = await llm.complete(
-            LlmRequest(
-                messages=tuple(messages),
-                model=model,
-                tools=(),  # no tools
-                temperature=0.0,
-                conv_id=chat_id,
-            )
-        )
-    except LlmError as exc:
-        notes.append(f"insight_failed: {exc.code.value}")
-        return ""
-    content = (resp.content or "").strip()
-    if content:
-        messages.append({"role": "assistant", "content": content})
-        steps.append(
-            {
-                "round": round_n,
-                "type": "force_final",
-                "cause": "ai_process_result_insight",
-                "content_len": len(content),
-                "usage": dict(resp.usage or {}),
-            }
-        )
-    else:
-        notes.append("force_final_empty: ai_process_result_insight")
-    return content
 
 
 async def _post_terminating_return(
@@ -1538,6 +1546,7 @@ def _finish(
     hooks_score: float = 0.0,
     stamp: Mapping[str, Any] | None = None,
     trace_id: str | None = None,
+    insight_applied: InsightApplied | None = None,
 ) -> TurnResult:
     from zeus_client._version import __version__ as PACKAGE_VERSION
 
@@ -1546,12 +1555,23 @@ def _finish(
     if layer is not None:
         layer_map = compact_layer_a(layer, via=layer_via)
         if decision is not None:
+            ui = decision.ui(layer)
+            artifacts = decision.artifacts(layer)
+            if insight_applied is not None and insight_applied.active:
+                ui, artifacts = apply_insight_views(
+                    ui,
+                    artifacts,
+                    insight_applied,
+                    policy=decision.policy,
+                    forced=decision.forced,
+                    answer=answer,
+                )
             structured = StructuredResult(
                 layer_a=layer_map,
                 policy=decision.policy,
                 flags=dict(decision.flags),
-                ui=decision.ui(layer),
-                artifacts=decision.artifacts(layer),
+                ui=ui,
+                artifacts=artifacts,
                 policy_reason=decision.reason,
             )
         else:
@@ -1686,6 +1706,14 @@ def _finish(
         ov = detective.get("overview")
         if isinstance(ov, Mapping):
             pref_final = ov.get("preferred_req_id")  # type: ignore[assignment]
+
+    if insight_applied is not None and insight_applied.active:
+        record_insight_journal(
+            je,
+            insight_applied,
+            exit_kind=ai_exit or "",
+            notes=det_notes,
+        )
 
     debug = DebugBundle(
         turn_id=turn_id,

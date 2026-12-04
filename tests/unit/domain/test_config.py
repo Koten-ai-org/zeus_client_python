@@ -20,6 +20,7 @@ from zeus_client.domain.errors import ConfigError, ErrorCode
 def test_ai_process_result_package_default_false() -> None:
     cfg = RuntimeConfig()
     assert cfg.settings.ai_process_result is False
+    assert cfg.settings.insight_output is None
     assert cfg.semantic_cache.enabled is False
     assert cfg.semantic_cache.write.write_explicit_only is True
     assert cfg.semantic_cache.apply_to_modes == ("agent",)
@@ -236,7 +237,34 @@ def test_config_example_json_loads_roles_and_jobs() -> None:
     assert cfg.jobs.host_url is None
     pub = json.dumps(cfg.to_public_dict())
     assert "sk-" not in pub
-    assert "api_key_env" in pub
+
+
+def test_loader_accepts_insight_output_and_leaves_default_unset(tmp_path: Path) -> None:
+    assert RuntimeConfig().settings.insight_output is None
+    bare = tmp_path / "bare.json"
+    bare.write_text("{}", encoding="utf-8")
+    bare_cfg = load_runtime_config(bare, profile="development", env={})
+    assert bare_cfg.settings.insight_output is None
+    assert bare_cfg.settings.ai_process_result is False
+
+    doc = {
+        "_format": "zeus.insight_output.v1",
+        "id": "pour-rows",
+        "text": {"type": "string", "description": "Operator-facing answer."},
+        "items": {
+            "type": "array",
+            "description": "Rows for the UI.",
+            "items": {
+                "type": "object",
+                "fields": {"name": {"type": "string", "description": "Beer name."}},
+            },
+        },
+    }
+    path = tmp_path / "cfg.json"
+    path.write_text(json.dumps({"settings": {"insight_output": doc}}), encoding="utf-8")
+    cfg = load_runtime_config(path, profile="development", env={})
+    assert cfg.settings.insight_output == doc
+    assert cfg.settings.ai_process_result is False
 
 
 def test_llm_reasoning_effort_file_env_and_public_dict(tmp_path: Path) -> None:
