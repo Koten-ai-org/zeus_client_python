@@ -158,9 +158,7 @@ def validate_insight_output(
         if key not in _ALLOWED_TOP:
             raise ValueError(f"insight_output rejects unknown key {key!r}")
     if document.get("_format") != INSIGHT_OUTPUT_FORMAT:
-        raise ValueError(
-            f"insight_output _format must be exactly {INSIGHT_OUTPUT_FORMAT!r}"
-        )
+        raise ValueError(f"insight_output _format must be exactly {INSIGHT_OUTPUT_FORMAT!r}")
 
     size = size_bytes if size_bytes is not None else _json_size(document)
     if size > _FILE_HARD_BYTES:
@@ -224,9 +222,7 @@ def render_insight_output_block(spec: InsightOutput) -> tuple[str, list[str]]:
 
     text = build(descriptions)
     if len(text) > _RENDER_TARGET:
-        warnings.append(
-            f"insight_output.render over target ({len(text)} > {_RENDER_TARGET} chars)"
-        )
+        warnings.append(f"insight_output.render over target ({len(text)} > {_RENDER_TARGET} chars)")
     if len(text) > _RENDER_HARD:
         while len(text) > _RENDER_HARD:
             idx = next((i for i in range(len(descriptions) - 1, -1, -1) if descriptions[i]), None)
@@ -331,16 +327,12 @@ def parse_insight_output(
     if dropped:
         warnings.append("insight_output.row_dropped")
     if extra_names and not spec.additional_properties:
-        warnings.append(
-            "insight_output.additional_properties:" + ",".join(sorted(extra_names))
-        )
+        warnings.append("insight_output.additional_properties:" + ",".join(sorted(extra_names)))
 
     ok = not failed
     if len(kept) < spec.min_items:
         ok = False
-        errors.append(
-            f"insight_output min_items {spec.min_items} not met ({len(kept)})"
-        )
+        errors.append(f"insight_output min_items {spec.min_items} not met ({len(kept)})")
     if not ok:
         kept = []
     return InsightParse(
@@ -400,9 +392,7 @@ def _optional_id(raw: Any) -> str:
     if raw is None:
         return ""
     if not isinstance(raw, str) or not _ID_RE.fullmatch(raw):
-        raise ValueError(
-            "insight_output id must match [a-z0-9][a-z0-9-]{0,63}"
-        )
+        raise ValueError("insight_output id must match [a-z0-9][a-z0-9-]{0,63}")
     return raw
 
 
@@ -534,9 +524,7 @@ def _required_names(raw: Any, field_names: set[str]) -> frozenset[str]:
         raise ValueError("insight_output items.required must be a list of field names")
     unknown = [item for item in raw if item not in field_names]
     if unknown:
-        raise ValueError(
-            f"insight_output items.required names unknown field {unknown[0]!r}"
-        )
+        raise ValueError(f"insight_output items.required names unknown field {unknown[0]!r}")
     return frozenset(raw)
 
 
@@ -552,9 +540,7 @@ def _parse_field(
     if name in _RESERVED_FIELDS:
         raise ValueError(f"insight_output field name {name!r} is reserved")
     if not isinstance(spec, dict):
-        raise ValueError(
-            f"insight_output field {name!r} must be {{type, description}} object"
-        )
+        raise ValueError(f"insight_output field {name!r} must be {{type, description}} object")
     if "required" in spec:
         raise ValueError(
             f"insight_output field {name!r} required is not a field flag; "
@@ -616,14 +602,10 @@ def _parse_type(raw: Any, name: str) -> tuple[str, bool]:
             )
         members = [str(item) for item in raw]
         if "null" not in members:
-            raise ValueError(
-                f"insight_output field {name!r} type union must include null"
-            )
+            raise ValueError(f"insight_output field {name!r} type union must include null")
         others = [item for item in members if item != "null"]
         if len(others) != 1 or others[0] not in _SCALAR_TYPES:
-            raise ValueError(
-                f"insight_output field {name!r} type union must be a scalar or null"
-            )
+            raise ValueError(f"insight_output field {name!r} type union must be a scalar or null")
         return others[0], True
     raise ValueError(f"insight_output field {name!r} type is invalid")
 

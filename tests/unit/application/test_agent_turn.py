@@ -1255,9 +1255,7 @@ async def test_insight_output_ignored_when_ai_process_false(
     assert result.status is TurnStatus.OK
     assert result.debug.ai_process_result_exit == "cheap_terminal"
     assert len(llm.calls) == 1
-    assert any(
-        n == "insight_output ignored: ai_process_result=false" for n in result.debug.notes
-    )
+    assert any(n == "insight_output ignored: ai_process_result=false" for n in result.debug.notes)
     assert not any("insight_output ignored: rewind=false" in n for n in result.debug.notes)
     assert not any("insight_output=absent" in n for n in result.debug.notes)
     assert result.structured is not None
@@ -1460,9 +1458,7 @@ async def test_insight_output_fenced_json_parses(tmp_path: Path) -> None:
     path = tmp_path / "insight_output_analytics.json"
     path.write_text(json.dumps(_insight_document()), encoding="utf-8")
     fenced = (
-        "```json\n"
-        + json.dumps({"text": "Pour the IPA.", "items": [{"name": "IPA"}]})
-        + "\n```"
+        "```json\n" + json.dumps({"text": "Pour the IPA.", "items": [{"name": "IPA"}]}) + "\n```"
     )
     llm = _terminating_llm(LlmResponse(content=fenced, tool_calls=()))
     result = await run_agent_turn(
