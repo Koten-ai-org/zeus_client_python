@@ -20,6 +20,7 @@ __all__ = [
     "EVENT_JOB_FINISHED",
     "EVENT_UNIT_STARTED",
     "EVENT_UNIT_FINISHED",
+    "EVENT_INSIGHT_OUTPUT",
 ]
 
 EVENT_TURN_STARTED = "turn.started"
@@ -34,6 +35,7 @@ EVENT_JOB_STARTED = "job.started"
 EVENT_JOB_FINISHED = "job.finished"
 EVENT_UNIT_STARTED = "unit.started"
 EVENT_UNIT_FINISHED = "unit.finished"
+EVENT_INSIGHT_OUTPUT = "insight_output"
 
 
 @dataclass(frozen=True, slots=True)

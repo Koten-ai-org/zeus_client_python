@@ -248,6 +248,11 @@ def _parse_client_settings(settings: Mapping[str, Any]) -> ClientSettings:
         tool_trail_enabled=_as_bool(settings.get("tool_trail_enabled"), True),
         tool_trail_inject=_as_bool(settings.get("tool_trail_inject"), True),
         tool_trail_max_entries=int(settings.get("tool_trail_max_entries", 16)),
+        insight_output=(
+            dict(settings["insight_output"])
+            if isinstance(settings.get("insight_output"), Mapping)
+            else None
+        ),
     )
 
 

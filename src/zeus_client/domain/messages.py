@@ -148,6 +148,8 @@ class TurnRequest:
     # When False, skip durable session setup/commit (unit tests / pure offline)
     enable_sessions: bool = False
     semantic_cache: SemanticCacheConfig | None = None
+    # Whole document. Wins over settings and the resolved file. No field merge.
+    insight_output: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)

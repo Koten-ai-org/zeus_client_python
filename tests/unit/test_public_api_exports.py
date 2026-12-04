@@ -30,6 +30,8 @@ EXPECTED_PUBLIC = frozenset(
         "extract_stamped_hash",
         "peel_layer_a_summary",
         "user_facing_answer",
+        "validate_insight_output",
+        "parse_insight_output",
         "sum_provider_tokens",
         "attach_trace_tokens",
         "normalize_usage",

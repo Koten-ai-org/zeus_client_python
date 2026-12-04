@@ -47,6 +47,7 @@ class AgentAPI:
         llm: Any = None,
         zeus: Any = None,
         rewind: bool | None = None,
+        insight_output: Mapping[str, Any] | None = None,
     ) -> TurnResult:
         llm = self._rt.services.llm if llm is None else llm
         if llm is None:
@@ -93,7 +94,9 @@ class AgentAPI:
             chat_id=chat_id,
             model=model or self._rt.config.llm.model,
             enable_sessions=sessions_on,
+            insight_output=insight_output,
         )
+        bundled = getattr(self._rt.services.catalog, "bundled_dir", None)
         result = await run_agent_turn(
             req,
             llm=llm,
@@ -117,6 +120,8 @@ class AgentAPI:
             semantic_cache=self._rt.config.semantic_cache,
             auth_mode=self._rt.config.zeus.auth_mode,
             metrics=self._rt.services.metrics,
+            chat_requests_dir=self._rt.config.chat_requests_dir,
+            bundled_chat_requests_dir=bundled,
         )
         metrics = self._rt.services.metrics
         metrics.incr(
@@ -146,4 +151,6 @@ class AgentAPI:
             semantic_cache=self._rt.config.semantic_cache,
             auth_mode=self._rt.config.zeus.auth_mode,
             metrics=self._rt.services.metrics,
+            chat_requests_dir=self._rt.config.chat_requests_dir,
+            bundled_chat_requests_dir=getattr(self._rt.services.catalog, "bundled_dir", None),
         )

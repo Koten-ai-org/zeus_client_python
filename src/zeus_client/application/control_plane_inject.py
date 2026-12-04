@@ -219,6 +219,12 @@ def prepare_settings(settings: Any) -> Any:
     out_req = s.output_request
     if out_req is not None:
         out_req = validate_output_request(out_req)
+    if getattr(s, "insight_output", None) is not None:
+        from zeus_client.domain.insight_output import validate_insight_output
+
+        checked = validate_insight_output(s.insight_output)
+        for warning in checked.warnings:
+            logger.info("control_plane.inject: %s", warning)
     pack, rid = freeze_session_rules(s.with_updates(output_request=out_req))
     company = s.company_context
     if company:

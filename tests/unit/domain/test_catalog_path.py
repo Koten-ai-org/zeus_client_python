@@ -11,6 +11,7 @@ from zeus_client.domain.catalog import (
     chat_request_filename,
     merge_scope_brief,
     resolve_catalog_path,
+    resolve_insight_output_path,
     scope_chat_requests_subdir,
 )
 from zeus_client.domain.errors import CatalogError, ErrorCode
@@ -243,3 +244,70 @@ def test_fs_store_load_heals_and_returns_document(tmp_path: Path) -> None:
     assert doc.body["messages"][0]["content"] == "rules only"
     assert doc.path is not None
     assert "beer-sample__default" in doc.path
+
+
+def test_insight_output_other_scope_is_not_chosen(tmp_path: Path) -> None:
+    user = tmp_path / "user"
+    other = user / "other__scope"
+    other.mkdir(parents=True)
+    (other / "insight_output_analytics.json").write_text("{}", encoding="utf-8")
+    (other / "insight_output.json").write_text("{}", encoding="utf-8")
+    path = resolve_insight_output_path(
+        mode="analytics",
+        bucket="beer-sample",
+        scope="_default",
+        user_dir=user,
+    )
+    assert path is None
+
+
+def test_insight_output_mode_specific_beats_generic(tmp_path: Path) -> None:
+    user = tmp_path / "user"
+    scope = user / "beer-sample__default"
+    scope.mkdir(parents=True)
+    mode_file = scope / "insight_output_analytics.json"
+    generic = scope / "insight_output.json"
+    mode_file.write_text("{}", encoding="utf-8")
+    generic.write_text("{}", encoding="utf-8")
+    (user / "insight_output_analytics.json").write_text("{}", encoding="utf-8")
+    path = resolve_insight_output_path(
+        mode="analytics",
+        bucket="beer-sample",
+        scope="_default",
+        user_dir=user,
+    )
+    assert path == mode_file
+
+
+def test_insight_output_scope_beats_user_general(tmp_path: Path) -> None:
+    user = tmp_path / "user"
+    scope = user / "beer-sample__default"
+    scope.mkdir(parents=True)
+    generic = scope / "insight_output.json"
+    generic.write_text("{}", encoding="utf-8")
+    (user / "insight_output_analytics.json").write_text("{}", encoding="utf-8")
+    path = resolve_insight_output_path(
+        mode="analytics",
+        bucket="beer-sample",
+        scope="_default",
+        user_dir=user,
+    )
+    assert path == generic
+
+
+def test_insight_output_user_general_beats_bundled(tmp_path: Path) -> None:
+    user = tmp_path / "user"
+    user.mkdir()
+    general = user / "insight_output.json"
+    general.write_text("{}", encoding="utf-8")
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    (bundled / "insight_output_analytics.json").write_text("{}", encoding="utf-8")
+    path = resolve_insight_output_path(
+        mode="analytics",
+        bucket="beer-sample",
+        scope="_default",
+        user_dir=user,
+        bundled_dir=bundled,
+    )
+    assert path == general

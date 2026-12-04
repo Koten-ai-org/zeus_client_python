@@ -201,6 +201,8 @@ class ClientSettings:
     tool_trail_enabled: bool = True
     tool_trail_inject: bool = True
     tool_trail_max_entries: int = 16
+    # Whole zeus.insight_output.v1 document. Unset unless the caller sets it.
+    insight_output: Mapping[str, Any] | None = None
 
     def with_updates(self, **kwargs: Any) -> ClientSettings:
         return replace(self, **kwargs)
@@ -460,6 +462,7 @@ class RuntimeConfig:
                 "sticky_flag_keys": sorted(str(k) for k in self.settings.sticky_flags),
                 "message_keys": sorted(str(k) for k in self.settings.messages),
                 "has_output_request": self.settings.output_request is not None,
+                "has_insight_output": self.settings.insight_output is not None,
                 "ruleset_id": self.settings.ruleset_id,
                 "has_rules": bool(self.settings.rules),
                 "ignore_user_tool_path_hints": self.settings.ignore_user_tool_path_hints,
