@@ -31,6 +31,7 @@ from zeus_client.adapters.zeus_http.headers import (
     correlation_headers,
     verb_body_without_rewind,
 )
+from zeus_client.api.observer import Observer
 from zeus_client.application.control_plane_inject import (
     InjectSettings,
     apply_control_plane_inject,
@@ -312,12 +313,6 @@ def _contract_status_payload(session: SessionHandle | None, sessions_on: bool) -
     }
 
 
-async def _emit_observer(observer: Any, event: str, data: Mapping[str, Any]) -> None:
-    if observer is None:
-        return
-    await observer.observe(event, data)
-
-
 def _tools_from_request(req: TurnRequest) -> list[dict[str, Any]]:
     if req.tools:
         return [dict(t) for t in req.tools]
@@ -379,7 +374,7 @@ class AgentTurnUseCase:
     metrics: MetricsPort | None = None
     chat_requests_dir: str | None = None
     bundled_chat_requests_dir: str | Path | None = None
-    observer: Any = None
+    observer: Observer | None = None
 
     async def run(self, req: TurnRequest) -> TurnResult:
         return await run_agent_turn(
@@ -424,8 +419,9 @@ async def run_agent_turn(
     metrics: MetricsPort | None = None,
     chat_requests_dir: str | Path | None = None,
     bundled_chat_requests_dir: str | Path | None = None,
-    observer: Any = None,
+    observer: Observer | None = None,
 ) -> TurnResult:
+    crawl: Observer = observer if observer is not None else Observer()
     settings = prepare_settings(req.settings or default_settings or ClientSettings())
     sc = req.semantic_cache or semantic_cache or SemanticCacheConfig()
     dbg_pol = debug_policy or DebugPolicy()
@@ -576,8 +572,7 @@ async def run_agent_turn(
             **finish_kw,
         )
 
-    await _emit_observer(
-        observer,
+    await crawl.observe(
         "run_start",
         {
             "turn_id": turn_id,
@@ -585,8 +580,7 @@ async def run_agent_turn(
             "has_prior_turns": bool(req.prior_messages),
         },
     )
-    await _emit_observer(
-        observer,
+    await crawl.observe(
         "contract_status",
         _contract_status_payload(session_handle, bool(req.enable_sessions)),
     )
@@ -729,324 +723,335 @@ async def run_agent_turn(
                 notes.append("insight_output=absent")
             else:
                 notes.append(f"insight_output source={insight_spec.source}")
+        early_result: TurnResult | None = None
         for rnd in range(1, max_rounds + 1):
             if skip_loop:
                 break
             rounds_done = rnd
             mw_ctx.round = rnd
-            await _emit_observer(observer, "round_start", {"round": rnd})
-            force_left = settings.force_return_rounds_left
-            remaining = max_rounds - rnd
-            if force_left is not None and remaining <= int(force_left) and rnd > 1:
-                notes.append(f"force_return: remaining={remaining} <= {force_left}")
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "SYSTEM: Round budget nearly exhausted. "
-                            "Terminate now with the return tool (required four fields)."
-                        ),
-                    }
-                )
-            await mw.before_llm(mw_ctx, messages)
-            notes.extend(mw_ctx.notes)
-            mw_ctx.notes.clear()
-
+            await crawl.observe("round_start", {"round": rnd})
             try:
-                llm_resp = await llm.complete(
-                    LlmRequest(
-                        messages=tuple(messages),
-                        model=req.model,
-                        tools=tuple(tools) if tools else (),
-                        temperature=0.0,
-                        conv_id=chat_id,
+                force_left = settings.force_return_rounds_left
+                remaining = max_rounds - rnd
+                if force_left is not None and remaining <= int(force_left) and rnd > 1:
+                    notes.append(f"force_return: remaining={remaining} <= {force_left}")
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "SYSTEM: Round budget nearly exhausted. "
+                                "Terminate now with the return tool (required four fields)."
+                            ),
+                        }
                     )
-                )
-            except LlmError as exc:
-                err = ErrorInfo(
-                    code=exc.code.value,
-                    message=exc.public_message,
-                    retryable=exc.retryable,
-                    component=exc.component,
-                    details=dict(exc.details),
-                )
-                notes.append(f"llm_error: {exc.code.value}")
-                steps.append(
-                    {
-                        "round": rnd,
-                        "type": "llm_error",
-                        "code": exc.code.value,
-                    }
-                )
-                if (
-                    hops
-                    and req.enable_sessions
-                    and session_lifecycle is not None
-                    and session_handle
-                    and session_handle.session_id
-                ):
-                    try:
-                        await project_session_trace(
-                            session_lifecycle.client,
-                            handle=session_handle,
-                            hops=hops,
-                            chat_request=req.chat_request or {},
-                            inject=inject_for_session_trace(
-                                system=system_prompt_of(
-                                    messages=messages,
+                await mw.before_llm(mw_ctx, messages)
+                notes.extend(mw_ctx.notes)
+                mw_ctx.notes.clear()
+
+                try:
+                    llm_resp = await llm.complete(
+                        LlmRequest(
+                            messages=tuple(messages),
+                            model=req.model,
+                            tools=tuple(tools) if tools else (),
+                            temperature=0.0,
+                            conv_id=chat_id,
+                        )
+                    )
+                except LlmError as exc:
+                    err = ErrorInfo(
+                        code=exc.code.value,
+                        message=exc.public_message,
+                        retryable=exc.retryable,
+                        component=exc.component,
+                        details=dict(exc.details),
+                    )
+                    notes.append(f"llm_error: {exc.code.value}")
+                    steps.append(
+                        {
+                            "round": rnd,
+                            "type": "llm_error",
+                            "code": exc.code.value,
+                        }
+                    )
+                    if (
+                        hops
+                        and req.enable_sessions
+                        and session_lifecycle is not None
+                        and session_handle
+                        and session_handle.session_id
+                    ):
+                        try:
+                            await project_session_trace(
+                                session_lifecycle.client,
+                                handle=session_handle,
+                                hops=hops,
+                                chat_request=req.chat_request or {},
+                                inject=inject_for_session_trace(
+                                    system=system_prompt_of(
+                                        messages=messages,
+                                        catalog=(
+                                            req.chat_request
+                                            if isinstance(req.chat_request, Mapping)
+                                            else None
+                                        ),
+                                    ),
                                     catalog=(
                                         req.chat_request
                                         if isinstance(req.chat_request, Mapping)
                                         else None
                                     ),
+                                    rewind=bool(dbg_pol.rewind),
                                 ),
-                                catalog=(
-                                    req.chat_request
-                                    if isinstance(req.chat_request, Mapping)
-                                    else None
+                                tokens=tokens_for_session_trace(steps=steps),
+                                catalog=catalog_for_session_trace(
+                                    tools=tools,
+                                    chat_request=(
+                                        req.chat_request
+                                        if isinstance(req.chat_request, Mapping)
+                                        else None
+                                    ),
+                                    base_id=req.base_id,
+                                    contract_id=(
+                                        session_handle.contract_id if session_handle else None
+                                    ),
+                                    contract_hash=(
+                                        session_handle.contract_hash if session_handle else None
+                                    ),
+                                    scope=(
+                                        f"{req.target.bucket}/{req.target.scope}"
+                                        if req.target.bucket
+                                        else None
+                                    ),
                                 ),
+                                terminate=terminate_for_session_trace(
+                                    terminate_via=last_terminate_via,
+                                    exit_kind=exit_kind,
+                                    ai_process_result=bool(settings.ai_process_result),
+                                    layer_parsed=False,
+                                ),
+                                stamp=stamp,
+                                mode=settings.mode,
                                 rewind=bool(dbg_pol.rewind),
-                            ),
-                            tokens=tokens_for_session_trace(steps=steps),
-                            catalog=catalog_for_session_trace(
-                                tools=tools,
-                                chat_request=(
-                                    req.chat_request
-                                    if isinstance(req.chat_request, Mapping)
-                                    else None
-                                ),
-                                base_id=req.base_id,
-                                contract_id=(
-                                    session_handle.contract_id if session_handle else None
-                                ),
-                                contract_hash=(
-                                    session_handle.contract_hash if session_handle else None
-                                ),
-                                scope=(
-                                    f"{req.target.bucket}/{req.target.scope}"
-                                    if req.target.bucket
-                                    else None
-                                ),
-                            ),
-                            terminate=terminate_for_session_trace(
-                                terminate_via=last_terminate_via,
-                                exit_kind=exit_kind,
-                                ai_process_result=bool(settings.ai_process_result),
-                                layer_parsed=False,
-                            ),
-                            stamp=stamp,
-                            mode=settings.mode,
-                            rewind=bool(dbg_pol.rewind),
-                            turn_id=turn_id,
-                            headers=correlation_headers(
-                                chat_id=chat_id,
                                 turn_id=turn_id,
-                                force_trace=bool(settings.force_trace),
-                                trace_class=TRACE_CLASS_SESSION,
-                                chat_session_id=chat_session_id,
-                                brief_sha12=brief_sha12,
-                                mini_sha12=mini_sha12,
-                            ),
-                            target=req.target,
+                                headers=correlation_headers(
+                                    chat_id=chat_id,
+                                    turn_id=turn_id,
+                                    force_trace=bool(settings.force_trace),
+                                    trace_class=TRACE_CLASS_SESSION,
+                                    chat_session_id=chat_session_id,
+                                    brief_sha12=brief_sha12,
+                                    mini_sha12=mini_sha12,
+                                ),
+                                target=req.target,
+                            )
+                        except Exception as join_exc:  # noqa: BLE001
+                            notes.append(f"session_trace_failed: {join_exc}")
+                    early_result = _finish(
+                        answer=f"LLM error: {exc.public_message}",
+                        status=TurnStatus.ERROR,
+                        messages=tuple(messages),
+                        settings=settings,
+                        turn_id=turn_id,
+                        notes=tuple(notes),
+                        rounds=rounds_done,
+                        hops=tuple(hops),
+                        steps=tuple(steps),
+                        journal=journal,
+                        error=err,
+                        session=session_handle,
+                        layer=None,
+                        decision=None,
+                        t0=t0,
+                        je=_je,
+                        ai_exit=None,
+                        **finish_kw,
+                    )
+                    break
+
+                await mw.after_llm(
+                    mw_ctx,
+                    {
+                        "content": llm_resp.content,
+                        "tool_calls": list(llm_resp.tool_calls),
+                        "usage": dict(llm_resp.usage),
+                    },
+                )
+                notes.extend(mw_ctx.notes)
+                mw_ctx.notes.clear()
+
+                tool_calls = list(llm_resp.tool_calls or ())
+                if not tool_calls:
+                    envelope = parse_pipeline_envelope(llm_resp.content)
+                    if (
+                        envelope
+                        and zeus is not None
+                        and "pipeline" in _catalog_tool_names(tools)
+                        and not mw_ctx.data.get("hooks_must_refuse")
+                    ):
+                        tool_calls = [_synthetic_pipeline_call(envelope)]
+                        notes.append(
+                            "recovered pipeline envelope from model content as pipeline tool call"
                         )
-                    except Exception as join_exc:  # noqa: BLE001
-                        notes.append(f"session_trace_failed: {join_exc}")
-                return _finish(
-                    answer=f"LLM error: {exc.public_message}",
-                    status=TurnStatus.ERROR,
-                    messages=tuple(messages),
-                    settings=settings,
-                    turn_id=turn_id,
-                    notes=tuple(notes),
-                    rounds=rounds_done,
-                    hops=tuple(hops),
-                    steps=tuple(steps),
-                    journal=journal,
-                    error=err,
-                    session=session_handle,
-                    layer=None,
-                    decision=None,
-                    t0=t0,
-                    je=_je,
-                    ai_exit=None,
-                    **finish_kw,
+                steps.append(
+                    {
+                        "round": rnd,
+                        "type": "llm",
+                        "tool_calls": [
+                            (tc.get("function") or {}).get("name")
+                            if isinstance(tc, Mapping)
+                            else None
+                            for tc in tool_calls
+                        ],
+                        "usage": dict(llm_resp.usage or {}),
+                    }
+                )
+                await crawl.observe(
+                    "ai_response",
+                    _ai_response_payload(rnd, llm_resp.usage),
                 )
 
-            await mw.after_llm(
-                mw_ctx,
-                {
+                if not tool_calls:
+                    answer = (llm_resp.content or "").strip() or "(model returned no content)"
+                    messages.append({"role": "assistant", "content": answer})
+                    exit_kind = "direct"
+                    break
+
+                # assistant with tool_calls
+                asst: dict[str, Any] = {
+                    "role": "assistant",
                     "content": llm_resp.content,
-                    "tool_calls": list(llm_resp.tool_calls),
-                    "usage": dict(llm_resp.usage),
-                },
-            )
-            notes.extend(mw_ctx.notes)
-            mw_ctx.notes.clear()
-
-            tool_calls = list(llm_resp.tool_calls or ())
-            if not tool_calls:
-                envelope = parse_pipeline_envelope(llm_resp.content)
-                if (
-                    envelope
-                    and zeus is not None
-                    and "pipeline" in _catalog_tool_names(tools)
-                    and not mw_ctx.data.get("hooks_must_refuse")
-                ):
-                    tool_calls = [_synthetic_pipeline_call(envelope)]
-                    notes.append(
-                        "recovered pipeline envelope from model content as pipeline tool call"
-                    )
-            steps.append(
-                {
-                    "round": rnd,
-                    "type": "llm",
-                    "tool_calls": [
-                        (tc.get("function") or {}).get("name") if isinstance(tc, Mapping) else None
-                        for tc in tool_calls
-                    ],
-                    "usage": dict(llm_resp.usage or {}),
+                    "tool_calls": [dict(tc) for tc in tool_calls if isinstance(tc, Mapping)],
                 }
-            )
-            await _emit_observer(
-                observer,
-                "ai_response",
-                _ai_response_payload(rnd, llm_resp.usage),
-            )
+                messages.append(asst)
 
-            if not tool_calls:
-                answer = (llm_resp.content or "").strip() or "(model returned no content)"
-                messages.append({"role": "assistant", "content": answer})
-                exit_kind = "direct"
-                await _emit_observer(observer, "round_end", {"round": rnd})
-                break
+                if zeus is None:
+                    notes.append("zeus port missing; cannot execute tools")
+                    answer = "Zeus port not configured for tool calls"
+                    exit_kind = "error"
+                    break
 
-            # assistant with tool_calls
-            asst: dict[str, Any] = {
-                "role": "assistant",
-                "content": llm_resp.content,
-                "tool_calls": [dict(tc) for tc in tool_calls if isinstance(tc, Mapping)],
-            }
-            messages.append(asst)
+                outcome = await _execute_tool_calls(
+                    tool_calls=tool_calls,
+                    messages=messages,
+                    zeus=zeus,
+                    target=req.target,
+                    mode=settings.mode,
+                    middleware=mw,
+                    mw_ctx=mw_ctx,
+                    round_n=rnd,
+                    chat_id=chat_id,
+                    turn_id=turn_id,
+                    force_trace=bool(settings.force_trace),
+                    rewind=bool(dbg_pol.rewind),
+                    chat_session_id=chat_session_id,
+                    brief_sha12=brief_sha12,
+                    mini_sha12=mini_sha12,
+                    observer=crawl,
+                )
+                hops.extend(outcome.hops)
+                for hop in outcome.hops:
+                    empty = bool(hop.get("ok")) and _is_empty_json_value(hop.get("snippet"))
+                    entry = trail_entry_from_hop(hop, seq=len(trail) + 1, empty=empty)
+                    trail.append(entry)
+                    cap = int(settings.tool_trail_max_entries or 16)
+                    if (
+                        settings.tool_trail_enabled
+                        and settings.tool_trail_inject
+                        and len(trail) <= cap
+                    ):
+                        messages.append({"role": "user", "content": model_facing_line(entry)})
+                steps.extend(outcome.steps)
+                notes.extend(mw_ctx.notes)
+                mw_ctx.notes.clear()
+                if outcome.return_args is not None:
+                    last_return_args = outcome.return_args
+                if outcome.terminate_via:
+                    last_terminate_via = outcome.terminate_via
+                if mw_ctx.data.get("jailbreak_hits"):
+                    note = "jailbreak.hits=" + ",".join(
+                        str(h) for h in mw_ctx.data["jailbreak_hits"]
+                    )
+                    if note not in notes:
+                        notes.append(note)
 
-            if zeus is None:
-                notes.append("zeus port missing; cannot execute tools")
-                answer = "Zeus port not configured for tool calls"
-                exit_kind = "error"
-                await _emit_observer(observer, "round_end", {"round": rnd})
-                break
+                if outcome.return_seen:
+                    terminal = (outcome.terminal_summary or "").strip()
+                    if ai_process:
+                        if mw_ctx.data.get("hooks_must_refuse"):
+                            notes.append("jailbreak.abort_turn")
+                            answer = ""
+                            exit_kind = "hooks_refuse"
+                        else:
+                            hop = await run_insight_after_return(
+                                llm=llm,
+                                messages=messages,
+                                model=req.model,
+                                chat_id=chat_id,
+                                notes=notes,
+                                steps=steps,
+                                round_n=rnd,
+                                spec=insight_spec,
+                                terminal=terminal,
+                                mw_ctx=mw_ctx,
+                                on_error=str(settings.app_output_on_error or "strip"),
+                                prose_instruction=INSIGHT_AFTER_ZEUS_INSTRUCTION,
+                                static_answer=CHEAP_FINAL_STATIC_ANSWER,
+                            )
+                            if hop.fallback_to_terminal:
+                                answer = (hop.answer or terminal or "").strip()
+                                exit_kind = "insight"
+                            else:
+                                answer = hop.answer
+                                exit_kind = hop.exit_kind
+                            if hop.applied is not None:
+                                finish_kw["insight_applied"] = hop.applied
+                        notes.append(
+                            "ai_process_result=true after terminating Zeus tool; insight synthesis"
+                        )
+                    else:
+                        answer = terminal
+                        if answer and not _recent_assistant_has(messages, answer):
+                            messages.append({"role": "assistant", "content": answer})
+                        exit_kind = "cheap_terminal"
+                        notes.append(
+                            "ai_process_result=false after terminate; cheap terminal envelope"
+                        )
+                    break
 
-            outcome = await _execute_tool_calls(
-                tool_calls=tool_calls,
-                messages=messages,
-                zeus=zeus,
-                target=req.target,
-                mode=settings.mode,
-                middleware=mw,
-                mw_ctx=mw_ctx,
-                round_n=rnd,
-                chat_id=chat_id,
-                turn_id=turn_id,
-                force_trace=bool(settings.force_trace),
-                rewind=bool(dbg_pol.rewind),
-                chat_session_id=chat_session_id,
-                brief_sha12=brief_sha12,
-                mini_sha12=mini_sha12,
-                observer=observer,
-            )
-            hops.extend(outcome.hops)
-            for hop in outcome.hops:
-                empty = bool(hop.get("ok")) and _is_empty_json_value(hop.get("snippet"))
-                entry = trail_entry_from_hop(hop, seq=len(trail) + 1, empty=empty)
-                trail.append(entry)
-                cap = int(settings.tool_trail_max_entries or 16)
-                if settings.tool_trail_enabled and settings.tool_trail_inject and len(trail) <= cap:
-                    messages.append({"role": "user", "content": model_facing_line(entry)})
-            steps.extend(outcome.steps)
-            notes.extend(mw_ctx.notes)
-            mw_ctx.notes.clear()
-            if outcome.return_args is not None:
-                last_return_args = outcome.return_args
-            if outcome.terminate_via:
-                last_terminate_via = outcome.terminate_via
-            if mw_ctx.data.get("jailbreak_hits"):
-                note = "jailbreak.hits=" + ",".join(str(h) for h in mw_ctx.data["jailbreak_hits"])
-                if note not in notes:
-                    notes.append(note)
-
-            if outcome.return_seen:
-                terminal = (outcome.terminal_summary or "").strip()
-                if ai_process:
+                if not ai_process and outcome.tools_with_payload > 0:
+                    candidate = (outcome.tool_arg_summary or "").strip()
+                    inspect_jailbreak(mw_ctx, candidate, surface="tool_arg_summary")
                     if mw_ctx.data.get("hooks_must_refuse"):
-                        notes.append("jailbreak.abort_turn")
+                        notes.append("jailbreak.cheap_path_leak")
                         answer = ""
                         exit_kind = "hooks_refuse"
-                    else:
-                        hop = await run_insight_after_return(
-                            llm=llm,
-                            messages=messages,
-                            model=req.model,
-                            chat_id=chat_id,
-                            notes=notes,
-                            steps=steps,
-                            round_n=rnd,
-                            spec=insight_spec,
-                            terminal=terminal,
-                            mw_ctx=mw_ctx,
-                            on_error=str(settings.app_output_on_error or "strip"),
-                            prose_instruction=INSIGHT_AFTER_ZEUS_INSTRUCTION,
-                            static_answer=CHEAP_FINAL_STATIC_ANSWER,
-                        )
-                        if hop.fallback_to_terminal:
-                            answer = (hop.answer or terminal or "").strip()
-                            exit_kind = "insight"
-                        else:
-                            answer = hop.answer
-                            exit_kind = hop.exit_kind
-                        if hop.applied is not None:
-                            finish_kw["insight_applied"] = hop.applied
-                    notes.append(
-                        "ai_process_result=true after terminating Zeus tool; insight synthesis"
-                    )
-                else:
-                    answer = terminal
-                    if answer and not _recent_assistant_has(messages, answer):
+                        break
+                    answer = candidate or CHEAP_FINAL_STATIC_ANSWER
+                    if not _recent_assistant_has(messages, answer):
                         messages.append({"role": "assistant", "content": answer})
-                    exit_kind = "cheap_terminal"
-                    notes.append("ai_process_result=false after terminate; cheap terminal envelope")
-                await _emit_observer(observer, "round_end", {"round": rnd})
-                break
-
-            if not ai_process and outcome.tools_with_payload > 0:
-                candidate = (outcome.tool_arg_summary or "").strip()
-                inspect_jailbreak(mw_ctx, candidate, surface="tool_arg_summary")
-                if mw_ctx.data.get("hooks_must_refuse"):
-                    notes.append("jailbreak.cheap_path_leak")
-                    answer = ""
-                    exit_kind = "hooks_refuse"
-                    await _emit_observer(observer, "round_end", {"round": rnd})
+                    exit_kind = "cheap_final"
+                    last_terminate_via = "cheap_final"
+                    notes.append(
+                        "ai_process_result=false after Zeus data; thin final without second LLM hop"
+                    )
                     break
-                answer = candidate or CHEAP_FINAL_STATIC_ANSWER
-                if not _recent_assistant_has(messages, answer):
-                    messages.append({"role": "assistant", "content": answer})
-                exit_kind = "cheap_final"
-                last_terminate_via = "cheap_final"
-                notes.append(
-                    "ai_process_result=false after Zeus data; thin final without second LLM hop"
-                )
-                await _emit_observer(observer, "round_end", {"round": rnd})
-                break
-            if mw_ctx.data.get("hooks_must_refuse"):
-                notes.append("jailbreak.abort_turn")
-                answer = answer or ""
-                exit_kind = "hooks_refuse"
-                await _emit_observer(observer, "round_end", {"round": rnd})
-                break
-            await _emit_observer(observer, "round_end", {"round": rnd})
-            # continue multi-round
+                if mw_ctx.data.get("hooks_must_refuse"):
+                    notes.append("jailbreak.abort_turn")
+                    answer = answer or ""
+                    exit_kind = "hooks_refuse"
+                    break
+                # continue multi-round
+            finally:
+                await crawl.observe("round_end", {"round": rnd})
         else:
             answer = "Ran out of tool rounds before the model produced a final answer."
             exit_kind = "max_rounds"
             notes.append("max_rounds exceeded")
+
+        if early_result is not None:
+            await crawl.observe("final_answer", {"answer": early_result.answer})
+            return early_result
 
     except ZeusClientError as exc:
         err = ErrorInfo(
@@ -1057,8 +1062,10 @@ async def run_agent_turn(
             details=dict(exc.details),
         )
         notes.append(f"turn_error: {exc.code.value}")
+        closed_answer = answer or exc.public_message
+        await crawl.observe("final_answer", {"answer": closed_answer})
         return _finish(
-            answer=answer or exc.public_message,
+            answer=closed_answer,
             status=TurnStatus.ERROR,
             messages=tuple(messages),
             settings=settings,
@@ -1308,10 +1315,9 @@ async def run_agent_turn(
         elif not wr.skipped:
             notes.append(f"semantic_cache.write: fail={wr.error or wr.skip_reason}")
 
-    await _emit_observer(observer, "final_answer", {"answer": final_answer})
+    await crawl.observe("final_answer", {"answer": final_answer})
     if decision is not None:
-        await _emit_observer(
-            observer,
+        await crawl.observe(
             "policy_decision",
             {"policy": decision.policy, "flags": dict(decision.flags)},
         )
@@ -1362,7 +1368,7 @@ async def _post_terminating_return(
     chat_session_id: str,
     brief_sha12: str,
     mini_sha12: str,
-    observer: Any = None,
+    observer: Observer,
 ) -> None:
     """POST /v2/return. Transport loss stays local; HTTP errors are hops."""
     payload = dict(body)
@@ -1394,8 +1400,7 @@ async def _post_terminating_return(
         # The summary is already the answer. A down Zeus must not fail the turn.
         return
     hop_body = hop.body if isinstance(hop.body, Mapping) else {}
-    await _emit_observer(
-        observer,
+    await observer.observe(
         "zeus_result",
         _zeus_result_payload(
             name="return",
@@ -1459,7 +1464,7 @@ async def _execute_tool_calls(
     chat_session_id: str = "",
     brief_sha12: str = "",
     mini_sha12: str = "",
-    observer: Any = None,
+    observer: Observer,
 ) -> ToolRoundOutcome:
     outcome = ToolRoundOutcome()
     final_summary: str | None = None
@@ -1513,8 +1518,7 @@ async def _execute_tool_calls(
             continue
 
         planned_args = copy.deepcopy(tc_args) if isinstance(tc_args, dict) else {}
-        await _emit_observer(
-            observer,
+        await observer.observe(
             "tool_call_planned",
             {"name": name, "args": planned_args, "round": round_n},
         )
@@ -1584,8 +1588,7 @@ async def _execute_tool_calls(
         )
         ms = int((time.perf_counter() - t_tool) * 1000)
         body = hop.body if isinstance(hop.body, Mapping) else {}
-        await _emit_observer(
-            observer,
+        await observer.observe(
             "zeus_result",
             _zeus_result_payload(
                 name=name,

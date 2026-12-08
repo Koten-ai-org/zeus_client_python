@@ -20,6 +20,7 @@ from zeus_client.api.observer import Observer
 from zeus_client.application.agent_turn import AgentTurnUseCase, run_agent_turn
 from zeus_client.application.middleware import MiddlewareChain, MiddlewareContext, NoopMiddleware
 from zeus_client.config.models import ClientSettings
+from zeus_client.domain.errors import ErrorCode, LlmError, ZeusToolError
 from zeus_client.domain.messages import TurnRequest, TurnStatus
 from zeus_client.domain.session import SessionHandle
 from zeus_client.observability.logging import CaptureLogHandler, get_family_logger
@@ -375,3 +376,89 @@ async def test_use_case_passes_observer() -> None:
     result = await uc.run(TurnRequest(message="hi"))
     assert result.status is TurnStatus.OK
     assert seen == ["run_start"]
+
+
+@pytest.mark.asyncio
+async def test_llm_error_closes_the_round_and_emits_final_answer() -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    def collect(event: str, data: dict[str, Any]) -> None:
+        events.append((event, dict(data)))
+
+    obs = Observer()
+    obs.on_any(collect)
+    result = await run_agent_turn(
+        TurnRequest(message="q"),
+        llm=ScriptedLlm(
+            script=[
+                LlmError(
+                    code=ErrorCode.AGENT_LLM_REQUEST_FAILED,
+                    component="llm",
+                    public_message="boom",
+                )
+            ]
+        ),
+        observer=obs,
+    )
+    assert result.status is TurnStatus.ERROR
+    assert result.answer == "LLM error: boom"
+    assert [event for event, _ in events] == [
+        "run_start",
+        "contract_status",
+        "round_start",
+        "round_end",
+        "final_answer",
+    ]
+    final = next(data for event, data in events if event == "final_answer")
+    assert final["answer"] == result.answer
+
+
+@pytest.mark.asyncio
+async def test_zeus_error_closes_the_round_and_emits_final_answer() -> None:
+    class BoomZeus(ScriptedZeus):
+        async def call_verb(self, req: Any) -> VerbHopResult:
+            raise ZeusToolError(
+                code=ErrorCode.ZEUS_HTTP_5XX,
+                component="zeus",
+                public_message="zeus down",
+            )
+
+    events: list[str] = []
+    answers: list[str] = []
+
+    def collect(event: str, data: dict[str, Any]) -> None:
+        events.append(event)
+        if event == "final_answer":
+            answers.append(str(data.get("answer")))
+
+    obs = Observer()
+    obs.on_any(collect)
+    result = await run_agent_turn(
+        TurnRequest(
+            message="q",
+            tools=(FIND_TOOL,),
+            settings=ClientSettings(ai_process_result=False),
+        ),
+        llm=ScriptedLlm(
+            script=[
+                LlmResponse(
+                    content=None,
+                    tool_calls=(_tc("find", {"entity_type": "Beer"}, "c1"),),
+                )
+            ]
+        ),
+        zeus=BoomZeus(),
+        observer=obs,
+    )
+    assert result.status is TurnStatus.ERROR
+    assert result.answer == "zeus down"
+    assert events == [
+        "run_start",
+        "contract_status",
+        "round_start",
+        "ai_response",
+        "tool_call_planned",
+        "round_end",
+        "final_answer",
+    ]
+    assert answers == [result.answer]
