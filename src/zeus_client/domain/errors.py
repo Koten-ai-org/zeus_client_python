@@ -111,6 +111,9 @@ class ErrorCode(str, Enum):
     ZEUS_REQ_ID_MISSING = "060009"
     ZEUS_PIPELINE_NOT_ON_DIRECT = "060010"
 
+    # --- 08 observer ---
+    OBSERVER_HANDLER_ERROR = "080001"
+
     # --- 09 layer A ---
     LAYER_A_VALIDATE_FAILED = "090001"
     POLICY_REFUSE = "070002"
@@ -216,6 +219,7 @@ _PUBLIC_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.ZEUS_RESPONSE_PARSE: "zeus response parse failed",
     ErrorCode.ZEUS_REQ_ID_MISSING: "zeus req_id missing on response",
     ErrorCode.ZEUS_PIPELINE_NOT_ON_DIRECT: "zeus pipeline not on direct surface",
+    ErrorCode.OBSERVER_HANDLER_ERROR: "observer handler panic/error",
     ErrorCode.LAYER_A_VALIDATE_FAILED: "layer A validation failed",
     ErrorCode.POLICY_REFUSE: "policy forced refuse",
     ErrorCode.AUTH_FAILED: "auth failed",

@@ -140,3 +140,9 @@ def test_multi_agent_error_band_130001_through_130013() -> None:
     assert err.retryable is False
     assert "130001" in str(err)
     assert issubclass(JobError, ZeusClientError)
+
+
+def test_observer_handler_error_080001() -> None:
+    assert ErrorCode.OBSERVER_HANDLER_ERROR.value == "080001"
+    assert public_message_for(ErrorCode.OBSERVER_HANDLER_ERROR) == "observer handler panic/error"
+    assert default_retryable(ErrorCode.OBSERVER_HANDLER_ERROR) is False
