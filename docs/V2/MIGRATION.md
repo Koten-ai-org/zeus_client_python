@@ -23,6 +23,8 @@
 | --- | --- |
 | `async with ZeusClient()` | `async with ZeusRuntime(...)` / `from_config` |
 | `run_agent(url, zcfg, base_url, key, model, …)` | `await rt.agent.run_turn(msg, target=..., settings=...)` |
+| `AgentHooks.observe` / `hooks=` on `run_agent` | `rt.observer.on` / `rt.observer.on_any` before `rt.agent.run_turn` |
+| `before_zeus_dispatch` / `after_zeus_dispatch` | middleware `before_zeus` / `after_zeus` on the same `rt.agent` object as `run_turn` |
 | `(answer, trace, turns, session_meta)` | `TurnResult` (`answer`, `debug`, `status`, `session`, …) |
 | `run_search` / `run_find` | `rt.data.search` / `rt.data.find` |
 | `trace["detective"]` | `result.debug.detective` |

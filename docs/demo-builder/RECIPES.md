@@ -401,26 +401,27 @@ answer, trace, new_turns, session_meta, structured = await run_agent(
 )
 ```
 
-### `run_agent` signature (library)
+### Installed turn and crawl
 
-```text
-run_agent(
-  zeus_url, zcfg, base_url, api_key, model, api_version, mode,
-  bucket, scope, collection, user_msg, prior_turns,
-  optimized=True, provider_id=None, conv_id=None,
-  zeus_session_id="", zeus_round=0,
-  hooks=None, structured=False, output_schema=None,
-)
+The call above is the V1 `run_agent` shape this recipe still shows. The installed client does not take `hooks=`.
+
+Crawl is read-only and lives on the runtime:
+
+```python
+rt.observer.on("zeus_result", lambda event, data: print(data.get("req_id")))
+result = await rt.agent.run_turn(message, target=..., settings=...)
 ```
 
-| `structured` | Return value |
+Register `on` / `on_any` before `run_turn`. A handler cannot change tool arguments. Mutation is middleware `before_zeus` / `after_zeus` on the same `rt.agent` object you call `run_turn` on. `zeus_client.compat.v1.run_agent` ignores a `hooks` keyword.
+
+| `structured` on the V1 recipe call | Return value |
 |--------------|--------------|
 | `False` (default) | `(answer, trace, turns, session_meta)` |
 | `True` | `(answer, trace, turns, session_meta, StructuredAgentResponse)` |
 
 `StructuredAgentResponse` fields used by TravelPlan: `zeus_data`, plus serialized via `dataclasses.asdict` for the API.
 
-**Reference**: `src/travel_planner/search.py`, `zeus_client/agent/loop.py`
+**Reference**: `src/travel_planner/search.py` for the recipe. Installed crawl is `src/zeus_client/api/observer.py`.
 
 **Failures**:
 
