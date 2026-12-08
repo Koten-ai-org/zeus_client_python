@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from zeus_client.adapters.secrets_env.store import EnvSecretStore
+from zeus_client.api.observer import Observer
 from zeus_client.config.loader import load_runtime_config
 from zeus_client.config.models import RuntimeConfig
 from zeus_client.domain.journal import InMemoryJournal
@@ -134,6 +135,7 @@ class ZeusRuntime:
         if agent_memory is not None:
             svc.agent_memory = agent_memory
         self._services = svc
+        self._observer = Observer()
         self._entered = False
         self._configure_rate_limits()
         self._configure_logging()
@@ -266,6 +268,11 @@ class ZeusRuntime:
     @property
     def services(self) -> Services:
         return self._services
+
+    @property
+    def observer(self) -> Observer:
+        """Read-only L0 crawl registry. Stable for the life of this runtime."""
+        return self._observer
 
     @property
     def journal(self) -> InMemoryJournal:

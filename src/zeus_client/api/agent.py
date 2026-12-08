@@ -122,6 +122,7 @@ class AgentAPI:
             metrics=self._rt.services.metrics,
             chat_requests_dir=self._rt.config.chat_requests_dir,
             bundled_chat_requests_dir=bundled,
+            observer=self._rt.observer,
         )
         metrics = self._rt.services.metrics
         metrics.incr(
@@ -153,4 +154,5 @@ class AgentAPI:
             metrics=self._rt.services.metrics,
             chat_requests_dir=self._rt.config.chat_requests_dir,
             bundled_chat_requests_dir=getattr(self._rt.services.catalog, "bundled_dir", None),
+            observer=self._rt.observer,
         )

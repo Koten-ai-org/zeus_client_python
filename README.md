@@ -427,13 +427,23 @@ Default `structured=False` preserves the original 4-tuple return value for backw
 
 ## Crawl / Walk / Run
 
-Subclass `AgentHooks` and pass `hooks=MyHooks()` to `run_agent` to observe or steer the loop without forking core logic:
+Register a read-only observer on the runtime **before** `rt.agent.run_turn`. `on` and `on_any` only register. During the turn each handler gets a detached payload copy. A handler cannot change tool arguments or the tool body — mutation stays on middleware. A handler exception is logged as `080001` and the turn continues.
+
+```python
+def on_hop(event, data):
+    print(event, data.get("req_id"), data.get("duration_ms"))
+
+rt.observer.on("zeus_result", on_hop)
+rt.observer.on_any(lambda event, data: print(event))
+
+result = await rt.agent.run_turn("List the top Colorado breweries by name.")
+```
 
 | Level | Hook | Use |
 |-------|------|-----|
-| **Crawl** | `observe(event, data)` | Log structured events (`run_start`, `zeus_result`, `final_answer`, …) |
-| **Walk** | `before_zeus_dispatch`, `after_zeus_dispatch` | Mutate tool args or rewrite results before the LLM sees them |
-| **Run** | `on_round_start`, `on_ai_response`, `should_continue` | Stop early, inject messages, or cap rounds via `AgentDecision` |
+| **Crawl** | `rt.observer.on`, `rt.observer.on_any` | Log structured events (`run_start`, `contract_status`, `round_start`, `ai_response`, `tool_call_planned`, `zeus_result`, `round_end`, `final_answer`, `policy_decision`) |
+| **Walk** | middleware `before_zeus`, `after_zeus` | Mutate tool args or rewrite results before the LLM sees them |
+| **Run** | middleware `before_llm`, `on_turn_end` | Stop early or shape the turn without forking the loop |
 
 ## Public API
 
@@ -443,7 +453,7 @@ Key exports from `import zeus_client`:
 |--------|---------|
 | `run_agent` | One user turn: LLM + Zeus tools + session/trace; optional `structured=True` for `zeus_data` |
 | `StructuredAgentResponse`, `extract_structured_response` | Parse trace into schema-filtered rows |
-| `AgentHooks`, `AgentDecision` | Crawl/Walk/Run hook points |
+| `rt.observer` | Read-only crawl events; register `on` / `on_any` before `rt.agent.run_turn` |
 | `load_config`, `save_config`, `resolve_zeus_config`, `resolve_llm_provider_config` | Config management |
 | `sync_chat_requests`, `SyncResult` | Pull stamped catalogs from Zeus |
 | `load_chat_request`, `list_chat_requests` | Catalog loading and discovery |

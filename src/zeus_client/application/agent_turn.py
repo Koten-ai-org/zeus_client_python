@@ -10,10 +10,13 @@ Loop law (locked):
   return TurnResult
 
 Session commit / Detective are soft-optional; projectors never raise out of ok turns.
+
+Optional observer emits read-only crawl events. Handlers cannot change tool args.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import time
 import uuid
@@ -207,6 +210,114 @@ def _parse_tool_args(raw: Any) -> dict[str, Any]:
     return {}
 
 
+def _json_octets(body: Mapping[str, Any] | None) -> int | None:
+    """UTF-8 JSON length, or None when that side's body is unknown."""
+    if not isinstance(body, Mapping):
+        return None
+    try:
+        return len(json.dumps(body).encode("utf-8"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_token(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _ai_response_payload(round_n: int, usage: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Token fields come only from provider usage. Omit both when usage is absent."""
+    payload: dict[str, Any] = {"round": round_n}
+    if not isinstance(usage, Mapping) or not usage:
+        return payload
+    if "prompt_tokens" in usage:
+        token = _coerce_token(usage.get("prompt_tokens"))
+        if token is not None:
+            payload["tokens.input"] = token
+    if "completion_tokens" in usage:
+        token = _coerce_token(usage.get("completion_tokens"))
+        if token is not None:
+            payload["tokens.output"] = token
+    return payload
+
+
+def _heap_bytes_from_hop(body: Mapping[str, Any] | None) -> int | None:
+    """``memory.heap_bytes`` only when ``calls[].resources.heap_alloc_bytes`` is stamped."""
+    if not isinstance(body, Mapping):
+        return None
+    calls = body.get("calls")
+    if not isinstance(calls, list):
+        return None
+    for call in calls:
+        if not isinstance(call, Mapping):
+            continue
+        resources = call.get("resources")
+        if not isinstance(resources, Mapping) or "heap_alloc_bytes" not in resources:
+            continue
+        raw = resources.get("heap_alloc_bytes")
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            continue
+        return raw
+    return None
+
+
+def _zeus_result_payload(
+    *,
+    name: str,
+    status: int,
+    req_id: str | None,
+    duration_ms: int,
+    request_body: Mapping[str, Any] | None,
+    response_body: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Hop telemetry from the verb request and ``VerbHopResult`` body, not overrides.
+
+    ``bytes.in`` is the serialized request. ``bytes.out`` is the serialized response.
+    Omit a side when that body is unknown. Never substitute ``0`` for unknown.
+    """
+    payload: dict[str, Any] = {
+        "name": name,
+        "status": status,
+        "req_id": req_id,
+        "duration_ms": duration_ms,
+    }
+    sent = _json_octets(request_body)
+    if sent is not None:
+        payload["bytes.in"] = sent
+    received = _json_octets(response_body)
+    if received is not None:
+        payload["bytes.out"] = received
+    heap = _heap_bytes_from_hop(response_body)
+    if heap is not None:
+        payload["memory.heap_bytes"] = heap
+    return payload
+
+
+def _contract_status_payload(session: SessionHandle | None, sessions_on: bool) -> dict[str, Any]:
+    if not sessions_on or session is None:
+        return {"contract_id": "", "status": "none"}
+    return {
+        "contract_id": session.contract_id or "",
+        "status": session.contract_status or "none",
+    }
+
+
+async def _emit_observer(observer: Any, event: str, data: Mapping[str, Any]) -> None:
+    if observer is None:
+        return
+    await observer.observe(event, data)
+
+
 def _tools_from_request(req: TurnRequest) -> list[dict[str, Any]]:
     if req.tools:
         return [dict(t) for t in req.tools]
@@ -268,6 +379,7 @@ class AgentTurnUseCase:
     metrics: MetricsPort | None = None
     chat_requests_dir: str | None = None
     bundled_chat_requests_dir: str | Path | None = None
+    observer: Any = None
 
     async def run(self, req: TurnRequest) -> TurnResult:
         return await run_agent_turn(
@@ -285,6 +397,7 @@ class AgentTurnUseCase:
             metrics=self.metrics,
             chat_requests_dir=self.chat_requests_dir,
             bundled_chat_requests_dir=self.bundled_chat_requests_dir,
+            observer=self.observer,
         )
 
 
@@ -311,6 +424,7 @@ async def run_agent_turn(
     metrics: MetricsPort | None = None,
     chat_requests_dir: str | Path | None = None,
     bundled_chat_requests_dir: str | Path | None = None,
+    observer: Any = None,
 ) -> TurnResult:
     settings = prepare_settings(req.settings or default_settings or ClientSettings())
     sc = req.semantic_cache or semantic_cache or SemanticCacheConfig()
@@ -462,6 +576,21 @@ async def run_agent_turn(
             **finish_kw,
         )
 
+    await _emit_observer(
+        observer,
+        "run_start",
+        {
+            "turn_id": turn_id,
+            "chat_id": chat_id,
+            "has_prior_turns": bool(req.prior_messages),
+        },
+    )
+    await _emit_observer(
+        observer,
+        "contract_status",
+        _contract_status_payload(session_handle, bool(req.enable_sessions)),
+    )
+
     ai_process = bool(settings.ai_process_result)
     max_rounds = max(1, int(settings.max_rounds or 8))
     if ai_process and max_rounds < 2:
@@ -605,6 +734,7 @@ async def run_agent_turn(
                 break
             rounds_done = rnd
             mw_ctx.round = rnd
+            await _emit_observer(observer, "round_start", {"round": rnd})
             force_left = settings.force_return_rounds_left
             remaining = max_rounds - rnd
             if force_left is not None and remaining <= int(force_left) and rnd > 1:
@@ -777,11 +907,17 @@ async def run_agent_turn(
                     "usage": dict(llm_resp.usage or {}),
                 }
             )
+            await _emit_observer(
+                observer,
+                "ai_response",
+                _ai_response_payload(rnd, llm_resp.usage),
+            )
 
             if not tool_calls:
                 answer = (llm_resp.content or "").strip() or "(model returned no content)"
                 messages.append({"role": "assistant", "content": answer})
                 exit_kind = "direct"
+                await _emit_observer(observer, "round_end", {"round": rnd})
                 break
 
             # assistant with tool_calls
@@ -796,6 +932,7 @@ async def run_agent_turn(
                 notes.append("zeus port missing; cannot execute tools")
                 answer = "Zeus port not configured for tool calls"
                 exit_kind = "error"
+                await _emit_observer(observer, "round_end", {"round": rnd})
                 break
 
             outcome = await _execute_tool_calls(
@@ -814,6 +951,7 @@ async def run_agent_turn(
                 chat_session_id=chat_session_id,
                 brief_sha12=brief_sha12,
                 mini_sha12=mini_sha12,
+                observer=observer,
             )
             hops.extend(outcome.hops)
             for hop in outcome.hops:
@@ -875,6 +1013,7 @@ async def run_agent_turn(
                         messages.append({"role": "assistant", "content": answer})
                     exit_kind = "cheap_terminal"
                     notes.append("ai_process_result=false after terminate; cheap terminal envelope")
+                await _emit_observer(observer, "round_end", {"round": rnd})
                 break
 
             if not ai_process and outcome.tools_with_payload > 0:
@@ -884,6 +1023,7 @@ async def run_agent_turn(
                     notes.append("jailbreak.cheap_path_leak")
                     answer = ""
                     exit_kind = "hooks_refuse"
+                    await _emit_observer(observer, "round_end", {"round": rnd})
                     break
                 answer = candidate or CHEAP_FINAL_STATIC_ANSWER
                 if not _recent_assistant_has(messages, answer):
@@ -893,12 +1033,15 @@ async def run_agent_turn(
                 notes.append(
                     "ai_process_result=false after Zeus data; thin final without second LLM hop"
                 )
+                await _emit_observer(observer, "round_end", {"round": rnd})
                 break
             if mw_ctx.data.get("hooks_must_refuse"):
                 notes.append("jailbreak.abort_turn")
                 answer = answer or ""
                 exit_kind = "hooks_refuse"
+                await _emit_observer(observer, "round_end", {"round": rnd})
                 break
+            await _emit_observer(observer, "round_end", {"round": rnd})
             # continue multi-round
         else:
             answer = "Ran out of tool rounds before the model produced a final answer."
@@ -1165,6 +1308,14 @@ async def run_agent_turn(
         elif not wr.skipped:
             notes.append(f"semantic_cache.write: fail={wr.error or wr.skip_reason}")
 
+    await _emit_observer(observer, "final_answer", {"answer": final_answer})
+    if decision is not None:
+        await _emit_observer(
+            observer,
+            "policy_decision",
+            {"policy": decision.policy, "flags": dict(decision.flags)},
+        )
+
     finish_kw["layer_via"] = last_terminate_via
     finish_kw["tool_trail"] = tuple(trail)
     return _finish(
@@ -1211,6 +1362,7 @@ async def _post_terminating_return(
     chat_session_id: str,
     brief_sha12: str,
     mini_sha12: str,
+    observer: Any = None,
 ) -> None:
     """POST /v2/return. Transport loss stays local; HTTP errors are hops."""
     payload = dict(body)
@@ -1242,6 +1394,18 @@ async def _post_terminating_return(
         # The summary is already the answer. A down Zeus must not fail the turn.
         return
     hop_body = hop.body if isinstance(hop.body, Mapping) else {}
+    await _emit_observer(
+        observer,
+        "zeus_result",
+        _zeus_result_payload(
+            name="return",
+            status=hop.status_code,
+            req_id=hop.req_id,
+            duration_ms=ms,
+            request_body=payload,
+            response_body=hop_body if isinstance(hop.body, Mapping) else None,
+        ),
+    )
     text = json.dumps(hop_body) if hop_body else (hop.error or "")
     shape = tool_payload_shape(hop_body)
     get_family_logger().trace(
@@ -1295,6 +1459,7 @@ async def _execute_tool_calls(
     chat_session_id: str = "",
     brief_sha12: str = "",
     mini_sha12: str = "",
+    observer: Any = None,
 ) -> ToolRoundOutcome:
     outcome = ToolRoundOutcome()
     final_summary: str | None = None
@@ -1343,9 +1508,16 @@ async def _execute_tool_calls(
                     chat_session_id=chat_session_id,
                     brief_sha12=brief_sha12,
                     mini_sha12=mini_sha12,
+                    observer=observer,
                 )
             continue
 
+        planned_args = copy.deepcopy(tc_args) if isinstance(tc_args, dict) else {}
+        await _emit_observer(
+            observer,
+            "tool_call_planned",
+            {"name": name, "args": planned_args, "round": round_n},
+        )
         tc_args = await middleware.before_zeus(mw_ctx, name, tc_args)
         if isinstance(tc_args.get("summary"), str) and tc_args["summary"].strip():
             outcome.tool_arg_summary = tc_args["summary"].strip()
@@ -1412,6 +1584,18 @@ async def _execute_tool_calls(
         )
         ms = int((time.perf_counter() - t_tool) * 1000)
         body = hop.body if isinstance(hop.body, Mapping) else {}
+        await _emit_observer(
+            observer,
+            "zeus_result",
+            _zeus_result_payload(
+                name=name,
+                status=hop.status_code,
+                req_id=hop.req_id,
+                duration_ms=ms,
+                request_body=tc_args if isinstance(tc_args, Mapping) else None,
+                response_body=body if isinstance(hop.body, Mapping) else None,
+            ),
+        )
         text = json.dumps(body) if body else (hop.error or "")
         await middleware.after_zeus(mw_ctx, name, hop.status_code, body or text)
         override = mw_ctx.data.pop("tool_body_override", None)
