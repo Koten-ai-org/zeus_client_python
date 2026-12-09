@@ -4,6 +4,18 @@
 
 ---
 
+## 2.5.8 — 2026-12-09
+
+### Added
+
+- The installed runtime exposes a read-only observer on `ZeusRuntime`. Register with `rt.observer.on` and `rt.observer.on_any` before `rt.agent.run_turn`. The turn emits `run_start`, `contract_status`, `round_start`, `ai_response`, `tool_call_planned`, `zeus_result`, `round_end`, `final_answer`, and `policy_decision` in that order when each stage runs. Handlers get a detached copy and cannot change tool arguments or the tool body. A handler exception is logged as `080001` and the turn continues. An LLM or Zeus error still closes the round with `round_end` and `final_answer`. (ZCP-142)
+
+### Changed
+
+- The available Zeus 1.0.0 client package is `kotenai-zeus-client` tag `v2.5.8`. `v2.5.7` is the previous tag. Auth on `v2.5.8` is `basic`, `bearer`, and `session`. PAT and M2M stay disabled (ZCP-124).
+
+---
+
 ## 2.5.7 — 2026-12-04
 
 ### Added
