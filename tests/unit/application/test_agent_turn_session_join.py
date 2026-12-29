@@ -11,6 +11,7 @@ import pytest
 
 from zeus_client.adapters.zeus_http.session import SessionHttpResult
 from zeus_client.application.agent_turn import run_agent_turn
+from zeus_client.application.control_plane_inject import prepare_settings, render_rules_block
 from zeus_client.application.session_lifecycle import CommitResult
 from zeus_client.config.models import ClientSettings, DebugPolicy
 from zeus_client.domain.errors import ErrorCode, LlmError
@@ -364,6 +365,83 @@ async def test_session_trace_posts_hub_inject_bag_on_rewind() -> None:
         assert "## MINI-SCHEMA" not in dumped
         assert "## SCOPE BRIEF" not in dumped
         assert "rewind" not in call.body
+
+
+@pytest.mark.asyncio
+async def test_session_trace_posts_rules_slice_on_rewind() -> None:
+    """ZCP-145: ## Rules lands on the join inject bag and the public trace."""
+    raw_settings = ClientSettings(
+        ai_process_result=False,
+        durable_sessions=True,
+        rules={"z_late": "zeta rule", "a_early": "alpha rule"},
+        ruleset_id="rules:testpack",
+    )
+    frozen = prepare_settings(raw_settings)
+    rendered = render_rules_block(frozen.rules)
+    system = (
+        "## SCOPE BRIEF\n"
+        "scope: beer\n"
+        "mode: analytics\n\n"
+        "## MINI-SCHEMA\n"
+        "### Beer\n\n"
+        "## Session settings\n\n"
+        f"ruleset_id={frozen.ruleset_id}\n\n"
+        f"{rendered}\n\n"
+        "## Output request\n\n"
+        "Fields:\n"
+    )
+    llm = ScriptedLlm(
+        script=[
+            LlmResponse(
+                content=None,
+                tool_calls=(
+                    _tc("find", {"entity_type": "Beer"}, "c1"),
+                    _tc("return", _return_args(), "c2"),
+                ),
+            ),
+        ]
+    )
+    zeus = ScriptedZeus(
+        results={
+            "find": VerbHopResult(
+                ok=True,
+                status_code=200,
+                req_id="req-find-beer",
+                body={"result": {"items": [{"name": "Helles"}], "returned_count": 1}},
+            )
+        }
+    )
+    client = FakeSessionClient()
+    life = FakeLifecycle(client=client)
+    result = await run_agent_turn(
+        TurnRequest(
+            message="beers on tap",
+            tools=(FIND_TOOL, RETURN_TOOL),
+            chat_id="chat_rules",
+            chat_request={"messages": [{"role": "system", "content": system}]},
+            settings=raw_settings,
+            enable_sessions=True,
+        ),
+        llm=llm,
+        zeus=zeus,
+        session_lifecycle=life,
+        debug_policy=DebugPolicy(rewind=True),
+    )
+
+    assert result.status is TurnStatus.OK
+    assert "## Rules" not in result.answer
+    assert client.posts, "expected POST /v2/session/trace"
+    posted = client.posts[0]["zeus_response"]["inject"]["rules"]
+    assert posted["present"] is True
+    assert posted["text"].startswith("## Rules")
+    assert "## Output request" not in posted["text"]
+    assert frozen.ruleset_id not in posted["text"]
+    assert posted["ruleset_id"] == frozen.ruleset_id == "rules:testpack"
+    assert posted["ids"] == sorted(frozen.rules.keys())
+    public = (result.debug.public_trace or {}).get("inject") or {}
+    assert public["rules"] == posted
+    for post in client.posts:
+        assert post["zeus_response"]["inject"]["rules"] == posted
 
 
 @pytest.mark.asyncio

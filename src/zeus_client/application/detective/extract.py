@@ -53,10 +53,12 @@ def _extract_markdown_section(text: str, heading_prefix: str) -> str:
 
 
 def slice_block(text: str, kind: str) -> str:
-    """Return the marked BRIEF or MINI block (empty if absent).
+    """Return the marked BRIEF, MINI, or RULES block (empty if absent).
 
     Brief stops at ``## MINI-SCHEMA`` or the next H2; mini keeps ``###`` lines.
-    Result is stripped so sha12 matches Hub ``sectionFromText``.
+    Rules is ``## Rules`` until the next H2, so ``## Output request`` is excluded.
+    Brief and mini slices never include the rules block. Result is stripped so
+    sha12 matches Hub ``sectionFromText``.
     """
     src = text or ""
     if kind == "brief":
@@ -67,6 +69,9 @@ def slice_block(text: str, kind: str) -> str:
         if i > 0:
             full = full[:i].rstrip("\n")
         return full.strip()
+    if kind == "rules":
+        full = _extract_markdown_section(src, "## Rules")
+        return full.strip() if full else ""
     full = _extract_markdown_section(src, "## MINI-SCHEMA")
     return full.strip() if full else ""
 
@@ -137,7 +142,14 @@ def _cap_section_text(text: str, max_bytes: int | None = None) -> tuple[str, boo
     return clipped + "\n…[truncated]", True
 
 
-def _inject_section(slice_text: str, *, kind: str, include_text: bool) -> dict[str, Any]:
+def _inject_section(
+    slice_text: str,
+    *,
+    kind: str,
+    include_text: bool,
+    ruleset_id: str | None = None,
+    rule_ids: Sequence[str] | None = None,
+) -> dict[str, Any]:
     text = (slice_text or "").strip()
     if not text:
         return {"present": False, "chars": 0}
@@ -157,6 +169,13 @@ def _inject_section(slice_text: str, *, kind: str, include_text: bool) -> dict[s
         types = parse_mini_entity_types(text)
         if types:
             out["entity_types"] = types
+    elif kind == "rules":
+        # Ids come from the frozen pack, not from parsing the slice.
+        # ruleset_id lives on session settings, never inside ## Rules.
+        if ruleset_id:
+            out["ruleset_id"] = str(ruleset_id)
+        if rule_ids is not None:
+            out["ids"] = sorted(str(i) for i in rule_ids)
     if include_text:
         capped, truncated = _cap_section_text(text)
         out["text"] = capped
@@ -282,13 +301,18 @@ def inject_for_session_trace(
     catalog: Mapping[str, Any] | None = None,
     source: str | None = None,
     rewind: bool = False,
+    ruleset_id: str | None = None,
+    rule_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Hub-shaped ``zeus_response.inject`` / ``public_trace.inject``.
 
-    Parses SCOPE BRIEF / MINI-SCHEMA **slices** from the system prompt actually
-    sent to the LLM. Entity types come from ``###`` headings in the mini text,
-    never ``catalog.mini_entity_types``. Slim omits ``text``; rewind includes
-    full slice text capped at ``INJECT_SECTION_MAX_BYTES``.
+    Parses SCOPE BRIEF / MINI-SCHEMA / Rules **slices** from the system prompt
+    actually sent to the LLM. Entity types come from ``###`` headings in the
+    mini text, never ``catalog.mini_entity_types``. ``ruleset_id`` and ``ids``
+    are the frozen pack (``ClientSettings.ruleset_id`` and sorted rule ids),
+    not text parsed out of ``## Rules`` and not ``business_rules_triggers``.
+    Slim omits ``text``; rewind includes full slice text capped at
+    ``INJECT_SECTION_MAX_BYTES``. A missing section is ``{present: false, chars: 0}``.
     """
     del catalog  # Hub bag is slice-only; do not read catalog.mini_entity_types.
     sys = system or ""
@@ -301,6 +325,13 @@ def inject_for_session_trace(
         ),
         "mini_schema": _inject_section(
             slice_block(sys, "mini"), kind="mini", include_text=include_text
+        ),
+        "rules": _inject_section(
+            slice_block(sys, "rules"),
+            kind="rules",
+            include_text=include_text,
+            ruleset_id=ruleset_id,
+            rule_ids=rule_ids,
         ),
     }
 
