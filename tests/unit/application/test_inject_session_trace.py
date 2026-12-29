@@ -140,6 +140,39 @@ def test_slice_block_rules_stops_before_next_heading() -> None:
     assert "## MINI-SCHEMA" not in slice_block(between, "rules")
 
 
+def test_slice_block_rules_ignores_earlier_mention() -> None:
+    """Company context can say '## Rules' before the real heading."""
+    src = (
+        "## SCOPE BRIEF\n"
+        "scope: beer\n\n"
+        "## Company context\n\n"
+        "see the ## Rules section before you answer\n\n"
+        "## Rules\n"
+        "- (a_early) alpha\n\n"
+        "## Output request\n"
+        "Fields:\n"
+    )
+    rules = slice_block(src, "rules")
+    assert rules.startswith("## Rules")
+    assert rules.splitlines()[0].strip() == "## Rules"
+    assert "see the" not in rules
+    assert "Company context" not in rules
+    assert "- (a_early) alpha" in rules
+    assert "## Output request" not in rules
+    assert slice_block("see the ## Rules section\n\n## Ruleset\nnope\n", "rules") == ""
+    bag = inject_for_session_trace(
+        system=src,
+        rewind=True,
+        ruleset_id="rules:testpack",
+        rule_ids=["a_early"],
+    )
+    assert bag["rules"]["text"] == rules
+    assert bag["rules"]["sha12"] == sha12(rules)
+    assert bag["rules"]["preview"].startswith("## Rules")
+    assert "see the" not in bag["rules"]["text"]
+    assert "see the" not in bag["rules"]["preview"]
+
+
 def _frozen_rules_prompt() -> tuple[str, dict[str, str], str]:
     """Prompt whose ## Rules block is the rendered frozen pack, then ## Output request."""
     pack, rid = freeze_session_rules(

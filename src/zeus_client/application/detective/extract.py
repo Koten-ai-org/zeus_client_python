@@ -52,13 +52,39 @@ def _extract_markdown_section(text: str, heading_prefix: str) -> str:
     return "\n".join(kept).rstrip("\n")
 
 
+def _extract_exact_h2(text: str, heading: str) -> str:
+    """Section from a line that is exactly ``heading`` until the next ``## `` line.
+
+    Unlike ``_extract_markdown_section``, a shorter heading such as ``## Rules``
+    does not match a substring (``see the ## Rules section``) or a longer
+    heading (``## Ruleset``). The real heading line still ends the slice.
+    """
+    if not text or not heading:
+        return ""
+    lines = text.split("\n")
+    start: int | None = None
+    for i, ln in enumerate(lines):
+        if ln.strip() == heading:
+            start = i
+            break
+    if start is None:
+        return ""
+    kept = [lines[start]]
+    for ln in lines[start + 1 :]:
+        if ln.startswith("## "):
+            break
+        kept.append(ln)
+    return "\n".join(kept).rstrip("\n")
+
+
 def slice_block(text: str, kind: str) -> str:
     """Return the marked BRIEF, MINI, or RULES block (empty if absent).
 
     Brief stops at ``## MINI-SCHEMA`` or the next H2; mini keeps ``###`` lines.
-    Rules is ``## Rules`` until the next H2, so ``## Output request`` is excluded.
+    Rules starts on a line that is exactly ``## Rules`` and stops at the next
+    ``## `` line, so an earlier mention and ``## Output request`` are excluded.
     Brief and mini slices never include the rules block. Result is stripped so
-    sha12 matches Hub ``sectionFromText``.
+    sha12 matches Hub ``sectionFromText`` for brief and mini.
     """
     src = text or ""
     if kind == "brief":
@@ -70,7 +96,7 @@ def slice_block(text: str, kind: str) -> str:
             full = full[:i].rstrip("\n")
         return full.strip()
     if kind == "rules":
-        full = _extract_markdown_section(src, "## Rules")
+        full = _extract_exact_h2(src, "## Rules")
         return full.strip() if full else ""
     full = _extract_markdown_section(src, "## MINI-SCHEMA")
     return full.strip() if full else ""
