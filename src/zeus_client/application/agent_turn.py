@@ -345,6 +345,23 @@ def _synthetic_pipeline_call(args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _inject_for_turn(
+    *,
+    system: str,
+    catalog: Mapping[str, Any] | None,
+    settings: ClientSettings,
+    rewind: bool,
+) -> dict[str, Any]:
+    """Inject bag for session trace. Rule ids are the frozen pack, sorted."""
+    return inject_for_session_trace(
+        system=system,
+        catalog=catalog,
+        rewind=rewind,
+        ruleset_id=settings.ruleset_id,
+        rule_ids=sorted((settings.rules or {}).keys()),
+    )
+
+
 def _system_from_request(req: TurnRequest) -> str:
     cr = req.chat_request if isinstance(req.chat_request, Mapping) else {}
     msgs = cr.get("messages") if cr else None
@@ -526,7 +543,14 @@ async def run_agent_turn(
         catalog=req.chat_request if isinstance(req.chat_request, Mapping) else None,
         system_prompt=req.system_prompt,
     )
-    setup_brief, setup_mini = inject_slice_sha12s(inject_for_session_trace(system=setup_sys))
+    setup_brief, setup_mini = inject_slice_sha12s(
+        _inject_for_turn(
+            system=setup_sys,
+            catalog=req.chat_request if isinstance(req.chat_request, Mapping) else None,
+            settings=settings,
+            rewind=bool(dbg_pol.rewind),
+        )
+    )
     if req.enable_sessions and session_lifecycle is not None:
         try:
             session_handle = await session_lifecycle.setup(
@@ -698,12 +722,13 @@ async def run_agent_turn(
         answer = ""
         exit_kind = "hooks_refuse"
 
-    hop_inject = inject_for_session_trace(
+    hop_inject = _inject_for_turn(
         system=system_prompt_of(
             messages=messages,
             catalog=req.chat_request if isinstance(req.chat_request, Mapping) else None,
         ),
         catalog=req.chat_request if isinstance(req.chat_request, Mapping) else None,
+        settings=settings,
         rewind=bool(dbg_pol.rewind),
     )
     brief_sha12, mini_sha12 = inject_slice_sha12s(hop_inject)
@@ -787,7 +812,7 @@ async def run_agent_turn(
                                 handle=session_handle,
                                 hops=hops,
                                 chat_request=req.chat_request or {},
-                                inject=inject_for_session_trace(
+                                inject=_inject_for_turn(
                                     system=system_prompt_of(
                                         messages=messages,
                                         catalog=(
@@ -801,6 +826,7 @@ async def run_agent_turn(
                                         if isinstance(req.chat_request, Mapping)
                                         else None
                                     ),
+                                    settings=settings,
                                     rewind=bool(dbg_pol.rewind),
                                 ),
                                 tokens=tokens_for_session_trace(steps=steps),
@@ -1170,12 +1196,13 @@ async def run_agent_turn(
     else:
         status = TurnStatus.OK
 
-    inject_bag = inject_for_session_trace(
+    inject_bag = _inject_for_turn(
         system=system_prompt_of(
             messages=messages,
             catalog=req.chat_request if isinstance(req.chat_request, Mapping) else None,
         ),
         catalog=req.chat_request if isinstance(req.chat_request, Mapping) else None,
+        settings=settings,
         rewind=bool(dbg_pol.rewind),
     )
     post_brief, post_mini = inject_slice_sha12s(inject_bag)
@@ -1783,9 +1810,10 @@ def _finish(
             "contract_status": cst,
         }
 
-    inject_bag = inject_for_session_trace(
+    inject_bag = _inject_for_turn(
         system=system_prompt_of(messages=messages, catalog=chat_request),
-        catalog=chat_request,
+        catalog=chat_request if isinstance(chat_request, Mapping) else None,
+        settings=settings,
         rewind=bool((debug_policy or DebugPolicy()).rewind),
     )
 
