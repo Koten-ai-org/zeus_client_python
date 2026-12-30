@@ -4,6 +4,18 @@
 
 ---
 
+## 2.5.9 — 2026-12-30
+
+### Added
+
+- When `DebugPolicy.rewind` is on, the session-trace inject bag includes the frozen `## Rules` slice next to the scope brief and the mini-schema. The slice starts on a line that is exactly `## Rules` and stops at the next `## ` heading. It carries `present`, `chars`, `sha12`, `preview`, `ruleset_id`, and sorted rule ids. Rewind adds capped `text`. The user answer and the contract hash stay unchanged. (ZCP-145)
+
+### Changed
+
+- The available Zeus 1.0.0 client package is `kotenai-zeus-client` tag `v2.5.9`. `v2.5.8` is the previous tag. Auth on `v2.5.9` is `basic`, `bearer`, and `session`. PAT and M2M stay disabled (ZCP-124).
+
+---
+
 ## 2.5.8 — 2026-12-09
 
 ### Added
